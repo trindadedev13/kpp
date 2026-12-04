@@ -19,102 +19,108 @@
 
 #pragma once
 
-#include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
-#include "ffi/type.hpp"
+#include "ffi/fn.hpp"
 #include "object/object.hpp"
 
 namespace kpp
 {
 
-/** forward declares ast */
 namespace ast
 {
 struct function_expr;
 }
 
-namespace ffi
-{
-struct fn;
-}
-
 struct native_function
 {
-    using callback_t =
-        std::function<obj::object_ref<object>(obj::object_ref<object> self, std::vector<obj::object_ref<object>> const &args)>;
-    using callable_t = std::variant<std::shared_ptr<ffi::fn>, callback_t>;
+    using fn_type = obj::native_method_fn;
+    using callback_type = std::function<obj::object_ref<object>(
+        obj::object_ref<object> self, std::vector<obj::object_ref<object>> const &args)>;
 
     std::string name;
-    callable_t callable;
-    ffi::c_type ret_type;
+    fn_type m_fn = nullptr;
+    std::shared_ptr<ffi::fn> m_ffi_fn;
+    std::optional<ffi::c_type> m_ret;
+    callback_type m_callback;
 
-    native_function(std::string name_, std::shared_ptr<ffi::fn> fn_, ffi::c_type ret_type_)
-        : name(std::move(name_)),
-          callable(fn_),
-          ret_type(ret_type_)
+    explicit native_function(std::string name_, fn_type fn = nullptr)
+        : name{std::move(name_)},
+          m_fn{std::move(fn)}
     {
     }
 
-    native_function(std::string name_, callback_t callback_)
-        : name(std::move(name_)),
-          callable(std::move(callback_)),
-          ret_type(ffi::c_type::void_)
+    native_function(std::string name_, std::shared_ptr<ffi::fn> f, ffi::c_type ret)
+        : name{std::move(name_)},
+          m_ffi_fn{std::move(f)},
+          m_ret{ret}
     {
     }
 
-    bool is_ffi(void) const
+    std::string get_name() const
     {
-        return std::holds_alternative<std::shared_ptr<ffi::fn>>(callable);
+        return name;
     }
 
-    auto get_ffi_fn(void) -> std::expected<std::shared_ptr<ffi::fn>, std::string>
+    auto get_ffi_fn() const -> std::optional<std::shared_ptr<ffi::fn>>
     {
-        if (is_ffi())
-            return std::get<std::shared_ptr<ffi::fn>>(callable);
-        return std::unexpected{"native function is not ffi."};
+        if (m_ffi_fn)
+            return m_ffi_fn;
+        return std::nullopt;
     }
 
-    auto get_callback(void) -> std::expected<callback_t, std::string>
+    auto get_callback() const -> std::optional<callback_type>
     {
-        if (!is_ffi())
-            return std::get<callback_t>(callable);
-        return std::unexpected {"native function is not callback."};
+        if (m_callback)
+            return m_callback;
+        return std::nullopt;
+    }
+
+    void set_ffi_fn(std::shared_ptr<ffi::fn> f)
+    {
+        m_ffi_fn = std::move(f);
+    }
+    void set_callback(callback_type cb)
+    {
+        m_callback = std::move(cb);
     }
 };
 
 struct function
 {
-    function(ast::function_expr const *fn_)
-        : m_value{fn_}
+    using value_type = std::variant<ast::function_expr const *, std::shared_ptr<native_function>>;
+
+    value_type m_value;
+
+    explicit function(ast::function_expr const *expr)
+        : m_value{expr}
+    {
+    }
+    explicit function(std::shared_ptr<native_function> fn)
+        : m_value{std::move(fn)}
     {
     }
 
-    function(std::shared_ptr<native_function> nf_)
-        : m_value{nf_}
-    {
-    }
-
-    bool is_common(void) const
+    bool is_common() const
     {
         return std::holds_alternative<ast::function_expr const *>(m_value);
     }
-
-    bool is_native(void) const
+    bool is_native() const
     {
-        return std::holds_alternative<std::shared_ptr<native_function>>(m_value);
+        return !is_common();
     }
 
-    ast::function_expr const *as_common(void) const
+    ast::function_expr const *as_common() const
     {
         return std::get<ast::function_expr const *>(m_value);
     }
-
-    std::shared_ptr<native_function> as_native(void) const
+    std::shared_ptr<native_function> as_native() const
     {
         return std::get<std::shared_ptr<native_function>>(m_value);
     }
@@ -122,8 +128,12 @@ struct function
     std::string get_name(void) const;
     std::vector<std::string> const &get_params(void) const;
 
-private:
-    std::variant<ast::function_expr const *, std::shared_ptr<native_function>> m_value;
+    obj::object_ref<object> operator()(obj::object_ref<object> self,
+                                       std::vector<obj::object_ref<object>> const &args,
+                                       ast::expr_visitor &v) const
+    {
+        return as_native()->m_fn(self, args, v);
+    }
 };
 
 } // namespace kpp

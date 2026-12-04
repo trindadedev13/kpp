@@ -52,7 +52,6 @@ if !File.exist?(build_dir) || options[:clean]
   cmake_args = [
     "-S", ".",
     "-B", build_dir,
-    "-G", "Ninja"
   ]
 
   if options[:prefix]

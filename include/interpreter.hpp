@@ -39,7 +39,7 @@ struct scope
 {
     void define(std::string name, obj::object_ref<object> obj)
     {
-        m_values.emplace(std::move(name), std::move(obj));
+        m_values.emplace(std::move(name), obj);
     }
 
     std::expected<void, std::string> set(std::string const &name, obj::object_ref<object> obj)
@@ -48,7 +48,7 @@ struct scope
         if (it == m_values.end())
             return std::unexpected{std::format("no object {} in current scopes", name)};
 
-        it->second = std::move(obj);
+        it->second = obj;
         return {};
     }
 
@@ -112,6 +112,8 @@ private:
     auto assign(std::string const &, obj::object_ref<object>)
         -> std::expected<obj::object_ref<object>, std::string>;
 
+    auto exec(obj::object_ref<object>, std::vector<obj::object_ref<object>>)
+        -> obj::object_ref<object>;
     auto call_function(function const &fn,
                        obj::object_ref<object> self,
                        std::vector<obj::object_ref<object>> args) -> obj::object_ref<object>;
@@ -138,6 +140,11 @@ private:
 
     auto visit(ast::extern_directive_expr const &) -> obj::object_ref<object> override;
     auto visit(ast::import_directive_expr const &) -> obj::object_ref<object> override;
+
+    auto invoke_function(function const &fn,
+                         obj::object_ref<object> self,
+                         std::vector<obj::object_ref<object>> args)
+        -> obj::object_ref<object> override;
 };
 
 } // namespace kpp

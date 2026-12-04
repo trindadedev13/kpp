@@ -24,7 +24,6 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
-#include <print>
 #include <string>
 #include <vector>
 
@@ -168,54 +167,76 @@ auto interpreter::call_function(function const &fn,
                                 std::vector<obj::object_ref<object>> args)
     -> obj::object_ref<object>
 {
-    /** run native function */
     if (fn.is_native())
     {
         auto nfn = fn.as_native();
 
-        /** ffi is used when using extern declared function */
         if (auto ffi_fn = nfn->get_ffi_fn())
             return (ffi_fn.value())->call(args);
 
         if (auto cb = nfn->get_callback())
             return (cb.value())(self, args);
+
+        return nfn->m_fn(self, args, *this);
     }
 
-    /** run kpp writeen functions */
     if (fn.is_common())
     {
+        auto *common = fn.as_common();
         m_scopes.emplace_back();
+        if (self)
+        {
+            if (!common->params.empty())
+                current_scope().define(common->params[0], self);
+            for (std::size_t i{1}; i < common->params.size() && (i - 1) < args.size(); ++i)
+                current_scope().define(common->params[i], args[i - 1]);
+        }
+        else
+        {
+            for (std::size_t i = 0; i < common->params.size(); i++)
+                current_scope().define(common->params[i], args[i]);
+        }
 
-        auto *cfn = fn.as_common();
-
-        /** define arguments in scope */
-        for (size_t i = 0; i < cfn->params.size(); ++i)
-            current_scope().define(cfn->params[i], args[i]);
-
-        return run_block(*cfn->block);
+        auto result = run_block(*common->block);
+        m_scopes.pop_back();
+        return result;
     }
 
     panic("invalid function");
+}
+
+auto interpreter::invoke_function(function const &fn,
+                                  obj::object_ref<object> self,
+                                  std::vector<obj::object_ref<object>> args)
+    -> obj::object_ref<object>
+{
+    return call_function(fn, self, args);
+}
+
+auto interpreter::exec(obj::object_ref<object> callee, std::vector<obj::object_ref<object>> args)
+    -> obj::object_ref<object>
+{
+    /** call function */
+    if (callee->get_type() == obj::get_function_type())
+        return call_function(obj::obj_cast<function &>(*callee), nullptr, std::move(args));
+
+    /** call method */
+    if (callee->get_type() == obj::get_method_type())
+    {
+        auto const &mtd = obj::obj_cast<method &>(*callee);
+        return call_function(mtd.fn, mtd.self, std::move(args));
+    }
+
+    todo();
 }
 
 auto interpreter::visit(ast::call_expr const &expr) -> obj::object_ref<object>
 {
     auto callee = expr.callee->visit(*this);
 
-    /** call function */
-    if (callee->get_type() == obj::get_function_type())
-    {
-        auto args = to_objects(*this, expr.args);
-        return call_function(obj::obj_cast<function const &>(*callee), nullptr, std::move(args));
-    }
-
-    /** call method */
-    if (callee->get_type() == obj::get_method_type())
-    {
-        auto const &mtd = obj::obj_cast<method const &>(*callee);
-        auto args = to_objects(*this, expr.args);
-        return call_function(mtd.fn, mtd.self, std::move(args));
-    }
+    if (callee->get_type() == obj::get_function_type() ||
+        callee->get_type() == obj::get_method_type())
+        return exec(callee, to_objects(*this, expr.args));
 
     /** run block */
     if (callee->get_type() == obj::get_block_type())
@@ -224,7 +245,13 @@ auto interpreter::visit(ast::call_expr const &expr) -> obj::object_ref<object>
         return run_block(*block);
     }
 
-    std::println("{}", *callee->get_type());
+    /** run from string */
+    if (callee->get_type() == obj::get_string_type())
+    {
+        auto const &string = obj::obj_cast<std::string>(*callee);
+        if (auto r = lookup(string))
+            return exec(r.value(), to_objects(*this, expr.args));
+    }
 
     todo();
 }
@@ -238,7 +265,7 @@ auto interpreter::visit(ast::var_decl_expr const &expr) -> obj::object_ref<objec
 
 auto interpreter::visit(ast::return_expr const &expr) -> obj::object_ref<object>
 {
-    todo();
+    return expr.val->visit(*this);
 }
 
 auto interpreter::visit(ast::binary_expr const &expr) -> obj::object_ref<object>
@@ -248,7 +275,7 @@ auto interpreter::visit(ast::binary_expr const &expr) -> obj::object_ref<object>
         auto mtd_o = left->get_method(name);
         if (!mtd_o)
             panic("Method '{}(other)' not found for {}", name, left->get_name());
-        auto const &mtd = obj::obj_cast<method const &>(*mtd_o.value());
+        auto const &mtd = obj::obj_cast<method &>(*mtd_o.value());
         auto args = std::vector{right};
         return call_function(mtd.fn, left, args);
     };
@@ -288,14 +315,18 @@ auto interpreter::visit(ast::assignment_expr const &expr) -> obj::object_ref<obj
     if (auto *member = dynamic_cast<ast::member_access_expr *>(expr.target.get()))
     {
         auto obj = member->obj->visit(*this);
+
+        if (!obj)
+            panic("null assignment target: {}", member->name);
+
         if (auto res = obj->set_property(member->name, value))
             return value;
         else
             panic("{}", res.error());
     }
+
     todo();
 }
-
 auto interpreter::visit(ast::identifier_expr const &expr) -> obj::object_ref<object>
 {
     /** lookuo in the current scope */
@@ -313,17 +344,22 @@ auto interpreter::visit(ast::member_access_expr const &expr) -> obj::object_ref<
 {
     auto obj = expr.obj->visit(*this);
 
+    if (!obj)
+        panic("null object in member access: {}", expr.name);
+
+    auto type = obj->get_type();
+
     if (auto mtd = obj->get_method(expr.name); mtd)
     {
-        auto const &mt = obj::obj_cast<method const &>(*mtd.value());
+        auto const &mt = obj::obj_cast<method &>(*mtd.value());
         return obj::make_object<obj::method_object>(method{obj, mt.fn});
     }
 
-    if (obj->get_type() != obj::get_type_type())
+    if (type != obj::get_type_type())
     {
-        if (auto mtd = obj->get_type()->get_method(expr.name); mtd)
+        if (auto mtd = type->get_method(expr.name); mtd)
         {
-            auto const &mt = obj::obj_cast<method const &>(*mtd.value());
+            auto const &mt = obj::obj_cast<method &>(*mtd.value());
             return obj::make_object<obj::method_object>(method{obj, mt.fn});
         }
     }
@@ -343,8 +379,12 @@ auto interpreter::visit(ast::namespace_access_expr const &expr) -> obj::object_r
         panic("'::' can only be used on types");
 
     /** static method */
-    if (auto mtd = type->get_static_method(expr.name); mtd)
-        return mtd.value();
+    if (auto mtd_o = type->get_method(expr.name); mtd_o)
+    {
+        auto mtd = obj::obj_cast<method &>(*mtd_o.value());
+        mtd.self = obj;
+        return mtd_o.value();
+    }
 
     /** static property */
     if (auto prop = type->get_static_property(expr.name); prop)
@@ -360,32 +400,45 @@ auto interpreter::visit(ast::aggregate_expr const &expr) -> obj::object_ref<obje
 
 auto interpreter::visit(ast::struct_aggregate_expr const &expr) -> obj::object_ref<object>
 {
-    auto st_obj = obj::make_object<obj::struct_object>(&expr);
-    auto struct_type = obj::make_object<obj::type_object>(expr.name, obj::get_type_type());
+    auto struct_type =
+        obj::make_object<obj::type_object>(expr.name, obj::get_type_type(), obj::get_type_type());
 
     for (auto &e : expr.block->body)
     {
         if (auto *fn = dynamic_cast<ast::function_expr *>(e.get()))
         {
-            auto obj_fn = obj::make_object<obj::function_object>(function{fn});
-            if (!fn->params.empty() && fn->params.at(0) == "self")
-                struct_type->define_method(fn->name, obj_fn);
-            else
-                struct_type->define_static_method(fn->name, obj_fn);
+            auto obj_fn = obj::make_object<obj::method_object>(method{nullptr, function{fn}});
+            struct_type->define_method(fn->name, obj_fn);
         }
         else if (auto *var = dynamic_cast<ast::var_decl_expr *>(e.get()))
         {
             if (var->name != upper_case(var->name))
-                st_obj->define_property(var->name, var->val->visit(*this));
+                struct_type->define_property(var->name, var->val->visit(*this));
             else
                 struct_type->define_static_property(var->name, var->val->visit(*this));
         }
     }
 
-    st_obj->set_type(struct_type);
+    struct_type->define_method(
+        "new",
+        obj::make_method("new",
+                         [struct_type](obj::object_ref<object>,
+                                       std::vector<obj::object_ref<object>> const &args,
+                                       ast::expr_visitor &visitor) -> obj::object_ref<object>
+                         {
+                             auto ins = obj::make_object<obj::struct_object>(struct_type);
+                             if (auto it = struct_type->find_method("initialize");
+                                 it != struct_type->methods_end())
+                             {
+                                 auto &mtd = obj::obj_cast<method &>(*it->second);
+                                 (void)visitor.invoke_function(mtd.fn, ins, args);
+                             }
+                             return ins;
+                         }));
+
     obj::deftypes.user_types[expr.name] = struct_type;
 
-    return st_obj;
+    return struct_type;
 }
 
 auto interpreter::visit(ast::namespace_aggregate_expr const &expr) -> obj::object_ref<object>

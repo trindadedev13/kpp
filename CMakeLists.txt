@@ -2,12 +2,14 @@ cmake_minimum_required(VERSION 3.22)
 project(kpp CXX)
 
 set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_executable(kpp
   src/function.cpp
   src/interpreter.cpp
   src/lexer.cpp
   src/main.cpp
+  src/o_struct.cpp
   src/object.cpp
   src/parser.cpp
   src/token.cpp)

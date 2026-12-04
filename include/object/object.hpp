@@ -1,22 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #pragma once
 
 #include <expected>
@@ -25,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace kpp
 {
@@ -32,7 +18,8 @@ namespace kpp
 namespace ast
 {
 struct block_expr;
-}
+struct expr_visitor;
+} // namespace ast
 
 struct object;
 
@@ -40,9 +27,10 @@ namespace obj
 {
 
 struct type_object;
+struct method_object;
 
 template <typename T>
-T obj_cast(object const &);
+T obj_cast(object &);
 
 template <typename T>
 using object_ref = std::shared_ptr<T>;
@@ -52,36 +40,56 @@ object_ref<T> make_object(Args &&...args)
 {
     return std::make_shared<T>(std::forward<Args>(args)...);
 }
+
+using native_method_fn =
+    std::function<object_ref<object>(object_ref<object> self,
+                                     std::vector<object_ref<object>> const &args,
+                                     ast::expr_visitor &visitor)>;
+
+auto make_method(std::string const &name, native_method_fn fn) -> object_ref<object>;
+auto make_method(object_ref<object> self, std::string const &name, native_method_fn fn)
+    -> object_ref<object>;
+
 } // namespace obj
 
-struct object
+struct object : public std::enable_shared_from_this<object>
 {
-    virtual ~object(void) = default;
+    virtual ~object() = default;
+
+    std::unordered_map<std::string, obj::object_ref<object>> methods;
+    std::unordered_map<std::string, obj::object_ref<object>> properties;
 
     virtual std::string get_name() const = 0;
-    virtual std::string to_str(void) const = 0;
-    virtual std::string repr(void) const = 0;
+    virtual std::string to_str() const = 0;
+    virtual std::string repr() const = 0;
 
-    auto get_method(std::string const &) -> std::expected<obj::object_ref<object>, std::string>;
-    auto get_property(std::string const &) -> std::expected<obj::object_ref<object>, std::string>;
+    virtual auto call_method(std::string const &name,
+                             std::vector<obj::object_ref<object>> const &args,
+                             ast::expr_visitor &visitor)
+        -> std::expected<obj::object_ref<object>, std::string>;
+    virtual auto get_method(std::string const &name)
+        -> std::expected<obj::object_ref<object>, std::string>;
+    virtual void define_method(std::string const &name, obj::object_ref<object> m);
+    auto find_method(std::string const &name)
+        -> std::unordered_map<std::string, obj::object_ref<object>>::iterator;
+    auto methods_end() -> std::unordered_map<std::string, obj::object_ref<object>>::iterator;
+    virtual auto list_methods() const -> std::vector<std::string>;
 
-    void define_property(std::string const &, obj::object_ref<object>);
-    auto set_property(std::string const &name, obj::object_ref<object> &value)
+    virtual auto get_property(std::string const &name)
+        -> std::expected<obj::object_ref<object>, std::string>;
+    virtual void define_property(std::string const &name, obj::object_ref<object> value);
+    virtual auto set_property(std::string const &name, obj::object_ref<object> &value)
         -> std::expected<void, std::string>;
+    auto find_property(std::string const &name)
+        -> std::unordered_map<std::string, obj::object_ref<object>>::iterator;
+    auto properties_end() -> std::unordered_map<std::string, obj::object_ref<object>>::iterator;
 
-    auto get_type(void) -> obj::object_ref<obj::type_object>
-    {
-        return m_type;
-    }
-
-    void set_type(obj::object_ref<obj::type_object> type_)
-    {
-        m_type = type_;
-    }
+    auto get_type() -> obj::object_ref<obj::type_object>;
+    auto get_type_c() const -> obj::object_ref<obj::type_object>;
+    void set_type(obj::object_ref<obj::type_object> type_);
 
 protected:
     explicit object(obj::object_ref<obj::type_object>);
-
     obj::object_ref<obj::type_object> m_type;
 };
 
@@ -93,29 +101,7 @@ struct type_object : public object
     std::string name;
     object_ref<type_object> base;
 
-    /** static methods from the class, they're called from the type and not from the instance
-     *  for example:
-     *    int::from(<string>)
-     */
-    std::unordered_map<std::string, obj::object_ref<object>> static_methods;
-
-    /** static property from the class, they're used from the type and not from the instance
-     *  for example:
-     *    int::MAX
-     */
-    std::unordered_map<std::string, obj::object_ref<object>> static_properties;
-
-    /** instance methods from the class, they're called from the instance and not from the type
-     *  for example:
-     *    5.get_type()
-     */
-    std::unordered_map<std::string, obj::object_ref<object>> methods;
-
-    /** instance properties from the class, they're used from the instance and not from the type
-     *  for example:
-     *    5.to_str()
-     */
-    std::unordered_map<std::string, obj::object_ref<object>> properties;
+    std::unordered_map<std::string, object_ref<object>> static_properties;
 
     type_object(std::string name_,
                 object_ref<type_object> meta_,
@@ -126,98 +112,26 @@ struct type_object : public object
     {
     }
 
-    std::string get_name(void) const override
+    std::string get_name() const override
     {
         return name;
     }
-
-    std::string to_str(void) const override
+    std::string to_str() const override
     {
         return get_name();
     }
-
-    std::string repr(void) const override
+    std::string repr() const override
     {
         return std::format("<type {}>", get_name());
     }
 
-    void define_method(std::string const &name, obj::object_ref<object> m)
-    {
-        methods[name] = m;
-    }
-
-    void define_method(object_ref<object> m)
-    {
-        define_method(m->get_name(), m);
-    }
-
-    void define_property(std::string const &name, obj::object_ref<object> p)
-    {
-        properties[name] = p;
-    }
-
-    auto find_method(std::string const &name)
-        -> std::unordered_map<std::string, obj::object_ref<object>>::iterator
-    {
-        return methods.find(name);
-    }
-
-    auto find_property(std::string const &name)
-        -> std::unordered_map<std::string, obj::object_ref<object>>::iterator
-    {
-        return properties.find(name);
-    }
-
-    auto methods_end() -> std::unordered_map<std::string, obj::object_ref<object>>::iterator
-    {
-        return methods.end();
-    }
-
-    auto properties_end() -> std::unordered_map<std::string, obj::object_ref<object>>::iterator
-    {
-        return properties.end();
-    }
-
-    auto get_static_method(std::string const &)
-        -> std::expected<obj::object_ref<object>, std::string>;
-    auto get_static_property(std::string const &)
-        -> std::expected<obj::object_ref<object>, std::string>;
-
-    void define_static_method(std::string const &name, obj::object_ref<object>);
-    void define_static_property(std::string const &name, obj::object_ref<object>);
-
-    inline void define_static_method(obj::object_ref<object> m)
-    {
-        define_static_method(m->get_name(), m);
-    }
-
-    inline void define_static_property(obj::object_ref<object> p)
-    {
-        define_static_property(p->get_name(), p);
-    }
-
-    auto set_static_property(std::string const &, obj::object_ref<object>)
+    auto get_static_property(std::string const &name) -> std::expected<object_ref<object>, std::string>;
+    void define_static_property(std::string const &name, object_ref<object>);
+    auto set_static_property(std::string const &name, object_ref<object>)
         -> std::expected<void, std::string>;
 
-    auto set_property(std::string const &name, obj::object_ref<object> &value)
-        -> std::expected<void, std::string>
-    {
-        auto it = properties.find(name);
-
-        if (it == properties.end())
-            return std::unexpected{std::format("property {} not defined", name)};
-
-        it->second = std::move(value);
-        return {};
-    }
-
-    static void register_methods(object_ref<type_object>);
+    static void register_methods(object_ref<type_object> to);
 };
-
-inline object_ref<type_object> _create(std::string name, object_ref<type_object> meta)
-{
-    return make_object<type_object>(name, meta);
-}
 
 struct _types
 {
@@ -225,6 +139,7 @@ struct _types
     std::unordered_map<std::string, object_ref<type_object>> user_types;
 
     static auto create() -> _types;
+    void init_methods();
 };
 
 extern _types deftypes;
@@ -251,42 +166,34 @@ static inline object_ref<type_object> get_type_type()
 {
     return get_builtin_type("type").value_or(nullptr);
 }
-
 static inline object_ref<type_object> get_null_type()
 {
     return get_builtin_type("null").value_or(nullptr);
 }
-
 static inline object_ref<type_object> get_int_type()
 {
     return get_builtin_type("int").value_or(nullptr);
 }
-
 static inline object_ref<type_object> get_bool_type()
 {
     return get_builtin_type("bool").value_or(nullptr);
 }
-
 static inline object_ref<type_object> get_string_type()
 {
     return get_builtin_type("string").value_or(nullptr);
 }
-
 static inline object_ref<type_object> get_block_type()
 {
     return get_builtin_type("block").value_or(nullptr);
 }
-
 static inline object_ref<type_object> get_function_type()
 {
     return get_builtin_type("function").value_or(nullptr);
 }
-
 static inline object_ref<type_object> get_method_type()
 {
     return get_builtin_type("method").value_or(nullptr);
 }
-
 static inline object_ref<type_object> get_struct_type()
 {
     return get_builtin_type("struct").value_or(nullptr);
@@ -300,23 +207,7 @@ static inline auto get_type(std::string const &name)
     return get_user_type(name);
 }
 
-auto make_method(object_ref<object> self,
-                 std::string const &name,
-                 std::function<object_ref<object>(object_ref<object> self,
-                                                  std::vector<object_ref<object>> const &args)>)
-    -> object_ref<object>;
-
-inline auto
-make_method(std::string const &name,
-            std::function<object_ref<object>(object_ref<object> self,
-                                             std::vector<object_ref<object>> const &args)> fn)
-    -> object_ref<object>
-{
-    return make_method(nullptr, name, fn);
-}
-
 } // namespace obj
-
 } // namespace kpp
 
 template <>

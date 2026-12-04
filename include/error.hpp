@@ -67,4 +67,4 @@ void panic_n(const __file_info &f, std::format_string<Args...> fmt, Args &&...ar
     panic_n(f, std::format(fmt, std::forward<Args>(args)...));
 }
 
-} // namespace lpx::error
+} // namespace kpp::error

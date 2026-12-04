@@ -31,7 +31,13 @@
 
 #include "object/object.hpp"
 
-namespace kpp::ast
+namespace kpp
+{
+
+/** from function.hpp */
+struct function;
+
+namespace ast
 {
 
 /** ahhh forward decls ☠️ */
@@ -79,7 +85,10 @@ struct expr_visitor
 
     virtual obj::object_ref<object> visit(extern_directive_expr const &) = 0;
     virtual obj::object_ref<object> visit(import_directive_expr const &) = 0;
-    ;
+
+    virtual obj::object_ref<object> invoke_function(function const &fn,
+                                                    obj::object_ref<object> self,
+                                                    std::vector<obj::object_ref<object>> args) = 0;
 };
 
 struct expr
@@ -736,7 +745,8 @@ inline std::ostream &operator<<(std::ostream &os, const expr &expr)
     return os;
 }
 
-} // namespace kpp::ast
+} // namespace ast
+} // namespace kpp
 
 template <>
 struct std::formatter<kpp::ast::expr> : std::formatter<std::string>

@@ -24,7 +24,7 @@
 
 namespace kpp
 {
-    
+
 std::string kind_to_string(const token::kind &kind)
 {
     switch (kind)
@@ -92,4 +92,4 @@ std::ostream &operator<<(std::ostream &os, const token &obj)
     return os;
 }
 
-}
+} // namespace kpp

@@ -1,33 +1,19 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #include "object/object.hpp"
-#include "function.hpp"
-#include "method.hpp"
-#include "object/o_int.hpp"
-#include "object/o_method.hpp"
-#include "object/o_null.hpp"
-#include "object/o_string.hpp"
 
 #include <memory>
+#include <print>
 #include <string>
 #include <vector>
+
+#include "ast.hpp"
+#include "function.hpp"
+#include "method.hpp"
+#include "object/o_method.hpp"
+#include "object/o_string.hpp"
 
 namespace kpp
 {
@@ -37,51 +23,260 @@ object::object(obj::object_ref<obj::type_object> type_)
 {
 }
 
-void object::define_property(std::string const &name, obj::object_ref<object> value)
+auto object::call_method(std::string const &name,
+                         std::vector<obj::object_ref<object>> const &args,
+                         ast::expr_visitor &visitor)
+    -> std::expected<obj::object_ref<object>, std::string>
 {
-    m_type->define_property(name, value);
-}
+    obj::object_ref<object> found;
+    if (auto it = methods.find(name); it != methods.end())
+        found = it->second;
+    else
+        for (auto ty = m_type; ty; ty = ty->base)
+            if (auto it = ty->methods.find(name); it != ty->methods.end())
+            {
+                found = it->second;
+                break;
+            }
 
-auto object::set_property(std::string const &name, obj::object_ref<object> &value)
-    -> std::expected<void, std::string>
-{
-    return m_type->set_property(name, value);
+    if (!found)
+        return std::unexpected{std::format("undefined method: {}", name)};
+
+    auto &m = obj::obj_cast<method &>(*found);
+    return visitor.invoke_function(m.fn, shared_from_this(), args);
 }
 
 auto object::get_method(std::string const &name)
     -> std::expected<obj::object_ref<object>, std::string>
 {
-    if (auto it = m_type->find_method(name); it != m_type->methods_end())
-        return it->second;
+    obj::object_ref<object> found;
 
-    return std::unexpected{std::format("undefined method: {}", name)};
+    if (auto it = methods.find(name); it != methods.end())
+        found = it->second;
+    else
+        for (auto ty = m_type; ty; ty = ty->base)
+            if (auto it = ty->methods.find(name); it != ty->methods.end())
+            {
+                found = it->second;
+                break;
+            }
+
+    if (!found)
+        return std::unexpected{std::format("undefined method: {}", name)};
+
+    auto &m = obj::obj_cast<method &>(*found);
+    method rebound{shared_from_this(), m.fn};
+    return obj::make_object<obj::method_object>(std::move(rebound));
+}
+
+void object::define_method(std::string const &name, obj::object_ref<object> m)
+{
+    methods[name] = m;
+}
+
+auto object::find_method(std::string const &name)
+    -> std::unordered_map<std::string, obj::object_ref<object>>::iterator
+{
+    return methods.find(name);
+}
+
+auto object::methods_end() -> std::unordered_map<std::string, obj::object_ref<object>>::iterator
+{
+    return methods.end();
+}
+
+auto object::list_methods(void) const -> std::vector<std::string>
+{
+    std::vector<std::string> vec;
+    for (auto const &[_, v] : methods)
+        vec.push_back(v->get_name());
+    return vec;
+}
+
+void object::define_property(std::string const &name, obj::object_ref<object> value)
+{
+    properties[name] = value;
 }
 
 auto object::get_property(std::string const &name)
     -> std::expected<obj::object_ref<object>, std::string>
 {
-    if (auto it = m_type->find_property(name); it != m_type->properties_end())
+    if (auto it = properties.find(name); it != properties.end())
         return it->second;
 
-    return std::unexpected{std::format("undefined variable: {}", name)};
+    for (auto ty = m_type; ty; ty = ty->base)
+        if (auto it = ty->properties.find(name); it != ty->properties.end())
+            return it->second;
+
+    return std::unexpected{std::format("undefined property: {}", name)};
 }
 
-/********** BEGIN _TYPES ***********/
+auto object::set_property(std::string const &name, obj::object_ref<object> &value)
+    -> std::expected<void, std::string>
+{
+    auto it = properties.find(name);
+    if (it == properties.end())
+        return std::unexpected{std::format("property {} not defined", name)};
+    it->second = value;
+    return {};
+}
+
+auto object::find_property(std::string const &name)
+    -> std::unordered_map<std::string, obj::object_ref<object>>::iterator
+{
+    return properties.find(name);
+}
+
+auto object::properties_end() -> std::unordered_map<std::string, obj::object_ref<object>>::iterator
+{
+    return properties.end();
+}
+
+auto object::get_type(void) -> obj::object_ref<obj::type_object>
+{
+    return m_type;
+}
+auto object::get_type_c(void) const -> obj::object_ref<obj::type_object>
+{
+    return m_type;
+}
+void object::set_type(obj::object_ref<obj::type_object> type_)
+{
+    m_type = type_;
+}
+
+auto obj::type_object::get_static_property(std::string const &name)
+    -> std::expected<obj::object_ref<object>, std::string>
+{
+    if (auto it = static_properties.find(name); it != static_properties.end())
+        return it->second;
+    if (base)
+        return base->get_static_property(name);
+    return std::unexpected{std::format("static property {} not defined", name)};
+}
+
+void obj::type_object::define_static_property(std::string const &name, obj::object_ref<object> p)
+{
+    static_properties[name] = p;
+}
+
+auto obj::type_object::set_static_property(std::string const &name, obj::object_ref<object> value)
+    -> std::expected<void, std::string>
+{
+    auto it = static_properties.find(name);
+    if (it == static_properties.end())
+        return std::unexpected{std::format("property {} not defined", name)};
+    it->second = value;
+    return {};
+}
+
+static std::string join(std::vector<std::string> const &strs, std::string const &delimiter)
+{
+    std::string res;
+    for (auto const &s : strs)
+    {
+        if (!res.empty())
+            res += delimiter;
+        res += s;
+    }
+    return res;
+}
+
+void obj::type_object::register_methods(obj::object_ref<type_object> to)
+{
+    to->define_method(
+        "get_type",
+        make_method(
+            "get_type",
+            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            {
+                return self->get_type();
+            }));
+
+    to->define_method(
+        "to_str",
+        make_method(
+            "to_str",
+            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            {
+                return make_object<string_object>(self->to_str());
+            }));
+
+    to->define_method(
+        "get_name",
+        make_method(
+            "get_name",
+            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            {
+                return make_object<string_object>(self->get_name());
+            }));
+
+    to->define_method(
+        "repr",
+        make_method(
+            "repr",
+            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            {
+                return make_object<string_object>(self->repr());
+            }));
+
+    to->define_method(
+        "print_methods",
+        make_method(
+            "print_methods",
+            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            {
+                /** `Type::print_methods()` lists Type's methods; `value.print_methods()`
+                 *  lists the methods of value's type. */
+                auto ty = std::dynamic_pointer_cast<type_object>(self);
+                if (!ty)
+                    ty = self->get_type();
+                auto ms = ty->list_methods();
+                std::println("{} methods: ", ty->get_name());
+                for (auto const &m : ms)
+                    std::println("  {}", m);
+                return make_object<string_object>(join(ms, ", "));
+            }));
+}
+
+auto obj::make_method(std::string const &name, obj::native_method_fn fn) -> obj::object_ref<object>
+{
+    return obj::make_method(nullptr, name, fn);
+}
+
+auto obj::make_method(obj::object_ref<object> self,
+                      std::string const &name,
+                      obj::native_method_fn fn) -> obj::object_ref<object>
+{
+    auto n = std::make_shared<native_function>(name, fn);
+    auto f = function{n};
+    auto m = method{self, f};
+    return obj::make_object<obj::method_object>(m);
+}
+
 obj::_types obj::deftypes = _types::create();
+
+namespace
+{
+struct _bootstrap_methods
+{
+    _bootstrap_methods()
+    {
+        obj::deftypes.init_methods();
+    }
+} _bootstrap_methods_instance;
+} // namespace
 
 obj::_types obj::_types::create()
 {
-    /** helper to make a type obj */
     static auto _cr =
         [](auto const &name, auto meta, auto base_ = nullptr) -> object_ref<type_object>
     {
-        auto base = base_;
-        return make_object<type_object>(name, meta, base);
+        return make_object<type_object>(name, meta, base_);
     };
 
     _types ts;
 
-    /** create type */
     auto &meta_base = ts.builtin_types["type"] = _cr("type", nullptr, nullptr);
     meta_base->set_type(meta_base);
 
@@ -94,132 +289,13 @@ obj::_types obj::_types::create()
     ts.builtin_types["method"] = _cr("method", meta_base, meta_base);
     ts.builtin_types["struct"] = _cr("struct", meta_base, meta_base);
 
-    type_object::register_methods(get_type_type());
-    int_object::register_methods();
-    string_object::register_methods();
-
     return ts;
 }
 
-obj::object_ref<object> obj::make_method(
-    obj::object_ref<object> self,
-    std::string const &name,
-    std::function<obj::object_ref<object>(object_ref<object> self,
-                                          std::vector<obj::object_ref<object>> const &args)> fn)
+void obj::_types::init_methods()
 {
-    auto n = std::make_shared<native_function>(name, fn);
-    auto f = function{n};
-    auto m = method{self, std::move(f)};
-    return obj::make_object<obj::method_object>(m);
-};
-
-/********** BEGIN TYPE OBJECT ******/
-
-auto obj::type_object::get_static_method(std::string const &name)
-    -> std::expected<obj::object_ref<object>, std::string>
-{
-    if (auto it = static_methods.find(name); it != static_methods.end())
-        return it->second;
-
-    if (base)
-        return base->get_static_method(name);
-
-    return std::unexpected{std::format("static method {} not defined", name)};
+    for (auto &[_, t] : builtin_types)
+        type_object::register_methods(t);
 }
-
-auto obj::type_object::get_static_property(std::string const &name)
-    -> std::expected<obj::object_ref<object>, std::string>
-{
-    if (auto it = static_properties.find(name); it != static_properties.end())
-        return it->second;
-
-    if (base)
-        return base->get_static_property(name);
-
-    return std::unexpected{std::format("static property {} not defined", name)};
-}
-
-void obj::type_object::define_static_method(std::string const &name, obj::object_ref<object> m)
-{
-    m_type->static_methods[name] = m;
-}
-
-void obj::type_object::define_static_property(std::string const &name, obj::object_ref<object> p)
-{
-    m_type->static_properties[name] = p;
-}
-
-auto obj::type_object::set_static_property(std::string const &name, obj::object_ref<object> value)
-    -> std::expected<void, std::string>
-{
-    auto it = m_type->static_properties.find(name);
-
-    if (it == m_type->static_properties.end())
-        return std::unexpected{std::format("property {} not defined", name)};
-
-    it->second = std::move(value);
-    return {};
-}
-
-void obj::type_object::register_methods(obj::object_ref<type_object> to)
-{
-    to->define_static_method(
-        make_method("new",
-                    [](object_ref<object> self,
-                       std::vector<object_ref<object>> const &args) -> object_ref<object>
-                    {
-                        return make_object<null_object>();
-                    }));
-
-    /** get_type instance method */
-    to->define_method(
-        make_method(to,
-                    "get_type",
-                    [](object_ref<object> self,
-                       std::vector<object_ref<object>> const &args) -> object_ref<object>
-                    {
-                        return self->get_type();
-                    }));
-
-    /** get_type type method */
-    to->define_static_method(
-        make_method(to,
-                    "get_type",
-                    [](object_ref<object> self,
-                       std::vector<object_ref<object>> const &args) -> object_ref<object>
-                    {
-                        return self->get_type();
-                    }));
-
-    /** to_str instance method */
-    to->define_method(
-        make_method(to,
-                    "to_str",
-                    [](object_ref<object> self,
-                       std::vector<object_ref<object>> const &args) -> object_ref<object>
-                    {
-                        return make_object<string_object>(self->to_str());
-                    }));
-
-    to->define_method(
-        make_method(to,
-                    "get_name",
-                    [](object_ref<object> self,
-                       std::vector<object_ref<object>> const &args) -> object_ref<object>
-                    {
-                        return make_object<string_object>(self->get_name());
-                    }));
-
-    to->define_method(
-        make_method(to,
-                    "repr",
-                    [](object_ref<object> self,
-                       std::vector<object_ref<object>> const &args) -> object_ref<object>
-                    {
-                        return make_object<string_object>(self->repr());
-                    }));
-}
-
-/********** END TYPE OBJECT ********/
 
 } // namespace kpp

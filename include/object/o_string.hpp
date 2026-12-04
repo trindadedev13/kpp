@@ -1,24 +1,10 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #pragma once
 
+#include <format>
 #include <string>
 
 #include "object/o_int.hpp"
@@ -28,7 +14,7 @@ namespace kpp::obj
 {
 
 template <>
-inline std::string obj_cast<std::string>(object const &value);
+inline std::string obj_cast<std::string>(object &value);
 
 struct string_object : public object
 {
@@ -36,55 +22,53 @@ struct string_object : public object
         : object{get_string_type()},
           m_value(std::move(value))
     {
+        register_methods();
     }
 
     std::string get_name(void) const override
     {
         return "string";
     }
-
     std::string to_str() const override
     {
-        return get_value();
+        return m_value;
     }
-
     std::string repr() const override
     {
-        return std::format("<string {}>", get_value());
+        return std::format("<string {}>", m_value);
     }
 
-    std::string const &get_value() const
+    std::string &get_value()
     {
         return m_value;
     }
 
-    static void register_methods(void)
+private:
+    void register_methods()
     {
-        auto type = get_string_type();
+        define_method("get_len",
+                      make_method("get_len",
+                                  [](auto self, auto const &, ast::expr_visitor &)
+                                  {
+                                      return make_object<int_object>(
+                                          static_cast<int>(obj_cast<std::string>(*self).size()));
+                                  }));
 
-        type->define_method(make_method(type,
-                                        "get_len",
-                                        [](auto self, auto const &args)
-                                        {
-                                            return make_object<int_object>(
-                                                obj_cast<std::string>(*self).size());
-                                        }));
-        type->define_method(make_method(type,
-                                        "plus",
-                                        [](auto self, auto const &args)
-                                        {
-                                            std::string str = obj_cast<std::string>(*self) +
-                                                              obj_cast<std::string>(*args.at(0));
-                                            return make_object<string_object>(str);
-                                        }));
+        define_method("plus",
+                      make_method("plus",
+                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  {
+                                      return make_object<string_object>(
+                                          obj_cast<std::string>(*self) +
+                                          obj_cast<std::string>(*args.at(0)));
+                                  }));
     }
 
-private:
     std::string m_value;
 };
 
 template <>
-inline std::string obj_cast<std::string>(object const &value)
+inline std::string obj_cast<std::string>(object &value)
 {
     return value.to_str();
 }
