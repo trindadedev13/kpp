@@ -18,6 +18,36 @@
 namespace kpp
 {
 
+auto obj::make_method(std::string const &name, obj::native_method_fn fn) -> obj::object_ref<object>
+{
+    return obj::make_method(nullptr, name, fn);
+}
+
+auto obj::make_method(obj::object_ref<object> self,
+                      std::string const &name,
+                      obj::native_method_fn fn) -> obj::object_ref<object>
+{
+    auto n = std::make_shared<native_function>(name, fn);
+    auto f = function{n};
+    auto m = method{self, f};
+    return obj::make_object<obj::method_object>(m);
+}
+
+bool obj::is_true(obj::object_ref<object> obj)
+{
+    if (obj->get_type() == obj::get_null_type())
+        return false;
+
+    if (obj->get_type() == obj::get_bool_type())
+        return obj::obj_cast<bool>(*obj);
+
+    /** 0 -> false, 1 or greater -> true */
+    if (obj->get_type() == obj::get_int_type())
+        return obj::obj_cast<int>(*obj) != 0;
+    return true;
+}
+
+/**** struct object ****/
 object::object(obj::object_ref<obj::type_object> type_)
     : m_type{type_}
 {
@@ -145,6 +175,7 @@ void object::set_type(obj::object_ref<obj::type_object> type_)
     m_type = type_;
 }
 
+/**** struct type_object ****/
 auto obj::type_object::get_static_property(std::string const &name)
     -> std::expected<obj::object_ref<object>, std::string>
 {
@@ -237,21 +268,6 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
                     std::println("  {}", m);
                 return make_object<string_object>(join(ms, ", "));
             }));
-}
-
-auto obj::make_method(std::string const &name, obj::native_method_fn fn) -> obj::object_ref<object>
-{
-    return obj::make_method(nullptr, name, fn);
-}
-
-auto obj::make_method(obj::object_ref<object> self,
-                      std::string const &name,
-                      obj::native_method_fn fn) -> obj::object_ref<object>
-{
-    auto n = std::make_shared<native_function>(name, fn);
-    auto f = function{n};
-    auto m = method{self, f};
-    return obj::make_object<obj::method_object>(m);
 }
 
 obj::_types obj::deftypes = _types::create();

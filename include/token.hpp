@@ -49,6 +49,14 @@ struct token
         minus,
         slash,
         back_slash,
+        less_than,
+        greater_than,
+        equals_equals,
+        bang_equals,
+        less_equal,
+        greater_equal,
+        bang,
+        percent,
         string_lit,
         number_lit,
         bool_lit,
@@ -115,6 +123,9 @@ struct token
         arr['-'] = token::kind::minus;
         arr['/'] = token::kind::slash;
         arr['\\'] = token::kind::back_slash;
+        arr['<'] = token::kind::less_than;
+        arr['>'] = token::kind::greater_than;
+        arr['!'] = token::kind::bang;
         return arr;
     }();
 
@@ -122,7 +133,7 @@ struct token
     {
         return (word == "work" || word == "end" || word == "let" || word == "return" ||
                 word == "do" || word == "struct" || word == "namespace" || word == "from" ||
-                word == "null");
+                word == "null" || word == "while" || word == "if" || word == "else");
     };
 
     static constexpr auto is_directive = [](const auto &word) -> bool

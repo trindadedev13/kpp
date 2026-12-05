@@ -1,57 +1,45 @@
-/*
- * SPDX-License-Identifier: GPL-3.0-or-later
- *
- * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
- */
-
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <deque>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include <ffi.h>
 
 #include "error.hpp"
+#include "ffi/struct.hpp"
 #include "ffi/type.hpp"
 #include "object/object.hpp"
+#include "object/o_bool.hpp"
 #include "object/o_int.hpp"
+#include "object/o_null.hpp"
 #include "object/o_string.hpp"
+#include "object/o_struct.hpp"
 
 namespace kpp::ffi
 {
 
 struct fn
 {
-    fn(std::vector<c_type> params_types_, c_type ret_type_, void *sym_)
+    fn(std::vector<type_ref> params_, type_ref ret_, void *sym_)
         : m_sym(sym_),
-          ret_type(ret_type_),
-          m_params_types(std::move(params_types_))
+          m_ret(std::move(ret_)),
+          m_params(std::move(params_))
     {
         if (!m_sym)
             panic("sym is nullptr");
 
-        for (auto t : m_params_types)
-            m_arg_types.push_back(to_ffi_type(t));
+        for (auto const &p : m_params)
+            m_arg_types.push_back(p.ffi());
 
         if (ffi_prep_cif(&m_cif,
                          FFI_DEFAULT_ABI,
                          static_cast<unsigned>(m_arg_types.size()),
-                         to_ffi_type(ret_type),
+                         m_ret.ffi(),
                          m_arg_types.data()) != FFI_OK)
         {
             panic("ffi_prep_cif failed");
@@ -60,96 +48,214 @@ struct fn
 
     obj::object_ref<object> call(std::vector<obj::object_ref<object>> const &args)
     {
-        if (args.size() != m_params_types.size())
-            panic("expected {} arguments, got {}", m_params_types.size(), args.size());
+        if (args.size() != m_params.size())
+            panic("expected {} arguments, got {}", m_params.size(), args.size());
 
         m_storage.clear();
         m_strings.clear();
         m_values.clear();
 
-        m_storage.reserve(args.size());
-        m_strings.reserve(args.size());
-        m_values.reserve(args.size());
-
-        for (size_t i = 0; i < args.size(); ++i)
+        for (std::size_t i = 0; i < args.size(); ++i)
         {
-            switch (m_params_types[i])
-            {
-            case c_type::sint:
-            {
-                m_storage.emplace_back(obj::obj_cast<int>(*args[i]));
-
-                m_values.push_back(&std::get<int32_t>(m_storage.back()));
-
-                break;
-            }
-
-            case c_type::pointer:
-            {
-                m_strings.emplace_back(obj::obj_cast<std::string>(*args[i]));
-
-                char *ptr = m_strings.back().data();
-
-                m_storage.emplace_back(ptr);
-
-                m_values.push_back(&std::get<char *>(m_storage.back()));
-
-                break;
-            }
-
-            default:
-                panic("unsupported ffi parameter");
-            }
+            auto &buf = m_storage.emplace_back(slot_size(m_params[i]));
+            write(buf.data(), m_params[i], args[i]);
+            m_values.push_back(buf.data());
         }
 
-        switch (ret_type)
-        {
-        case c_type::void_:
-        {
-            ffi_call(&m_cif, FFI_FN(m_sym), nullptr, m_values.data());
+        std::vector<std::byte> ret(slot_size(m_ret) + 16);
+        ffi_call(&m_cif,
+                 FFI_FN(m_sym),
+                 m_ret.kind == c_type::void_ ? nullptr : ret.data(),
+                 m_values.data());
 
-            return {};
-        }
-
-        case c_type::sint:
-        {
-            int32_t ret{};
-
-            ffi_call(&m_cif, FFI_FN(m_sym), &ret, m_values.data());
-
-            return obj::make_object<obj::int_object>(ret);
-        }
-
-        case c_type::pointer:
-        {
-            char *ret{};
-
-            ffi_call(&m_cif, FFI_FN(m_sym), &ret, m_values.data());
-
-            if (!ret)
-                return {};
-
-            return obj::make_object<obj::string_object>(ret);
-        }
-
-        default:
-            panic("unsupported ffi return type");
-        }
+        return read(ret.data(), m_ret);
     }
 
 private:
-    using storage_t = std::variant<int32_t, char *>;
+    template <typename T>
+    static void put(void *dst, auto value)
+    {
+        T v = static_cast<T>(value);
+        std::memcpy(dst, &v, sizeof v);
+    }
+
+    template <typename T>
+    static T get(void const *src)
+    {
+        T v;
+        std::memcpy(&v, src, sizeof v);
+        return v;
+    }
+
+    static std::size_t slot_size(type_ref const &t)
+    {
+        return std::max(t.size(), sizeof(ffi_arg));
+    }
+
+    void write_scalar(void *dst, c_type type, obj::object_ref<object> const &v)
+    {
+        auto as_int = [&] { return obj::obj_cast<int>(*v); };
+
+        switch (type)
+        {
+        case c_type::int8_t:
+        case c_type::schar:
+            put<int8_t>(dst, as_int());
+            break;
+        case c_type::int16_t:
+        case c_type::sshort:
+            put<int16_t>(dst, as_int());
+            break;
+        case c_type::int32_t:
+        case c_type::sint:
+            put<int32_t>(dst, as_int());
+            break;
+        case c_type::int64_t:
+            put<int64_t>(dst, as_int());
+            break;
+        case c_type::slong:
+            put<long>(dst, as_int());
+            break;
+
+        case c_type::uint8_t:
+        case c_type::uchar:
+            put<uint8_t>(dst, as_int());
+            break;
+        case c_type::uint16_t:
+        case c_type::ushort:
+            put<uint16_t>(dst, as_int());
+            break;
+        case c_type::uint32_t:
+        case c_type::uint:
+            put<uint32_t>(dst, as_int());
+            break;
+        case c_type::uint64_t:
+            put<uint64_t>(dst, as_int());
+            break;
+        case c_type::ulong:
+            put<unsigned long>(dst, as_int());
+            break;
+
+        case c_type::bool_:
+            put<uint8_t>(dst, obj::is_true(v));
+            break;
+
+        case c_type::pointer:
+        {
+            char *ptr = nullptr;
+            if (v->get_type() != obj::get_null_type())
+            {
+                m_strings.emplace_back(obj::obj_cast<std::string>(*v));
+                ptr = m_strings.back().data();
+            }
+            put<char *>(dst, ptr);
+            break;
+        }
+
+        case c_type::void_:
+        case c_type::struct_:
+            panic("unsupported ffi value type {}", to_string(type));
+        }
+    }
+
+    void write(void *dst, type_ref const &t, obj::object_ref<object> const &v)
+    {
+        if (t.kind != c_type::struct_)
+        {
+            write_scalar(dst, t.kind, v);
+            return;
+        }
+
+        auto *base = static_cast<std::byte *>(dst);
+        for (auto const &f : t.layout->fields)
+        {
+            auto prop = v->get_property(f.name);
+            if (!prop)
+                panic("missing field {} for struct {}", f.name, t.layout->name);
+
+            write_scalar(base + f.offset, f.type, *prop);
+        }
+    }
+
+    static obj::object_ref<object> read_scalar(void const *src, c_type type)
+    {
+        auto as_int = [](auto v) { return obj::make_object<obj::int_object>(static_cast<int>(v)); };
+
+        switch (type)
+        {
+        case c_type::int8_t:
+        case c_type::schar:
+            return as_int(get<int8_t>(src));
+        case c_type::int16_t:
+        case c_type::sshort:
+            return as_int(get<int16_t>(src));
+        case c_type::int32_t:
+        case c_type::sint:
+            return as_int(get<int32_t>(src));
+        case c_type::int64_t:
+            return as_int(get<int64_t>(src));
+        case c_type::slong:
+            return as_int(get<long>(src));
+
+        case c_type::uint8_t:
+        case c_type::uchar:
+            return as_int(get<uint8_t>(src));
+        case c_type::uint16_t:
+        case c_type::ushort:
+            return as_int(get<uint16_t>(src));
+        case c_type::uint32_t:
+        case c_type::uint:
+            return as_int(get<uint32_t>(src));
+        case c_type::uint64_t:
+            return as_int(get<uint64_t>(src));
+        case c_type::ulong:
+            return as_int(get<unsigned long>(src));
+
+        case c_type::bool_:
+            return obj::make_object<obj::bool_object>(get<uint8_t>(src) != 0);
+
+        case c_type::pointer:
+        {
+            auto *ptr = get<char *>(src);
+            if (!ptr)
+                return obj::make_object<obj::null_object>();
+            return obj::make_object<obj::string_object>(ptr);
+        }
+
+        case c_type::void_:
+        case c_type::struct_:
+            break;
+        }
+
+        panic("unsupported ffi value type {}", to_string(type));
+    }
+
+    static obj::object_ref<object> read(void const *src, type_ref const &t)
+    {
+        if (t.kind == c_type::void_)
+            return obj::make_object<obj::null_object>();
+
+        if (t.kind != c_type::struct_)
+            return read_scalar(src, t.kind);
+
+        auto type = obj::deftypes.user_types.at(t.layout->name);
+        auto ins = obj::make_object<obj::struct_object>(type);
+        auto const *base = static_cast<std::byte const *>(src);
+        for (auto const &f : t.layout->fields)
+            ins->define_property(f.name, read_scalar(base + f.offset, f.type));
+
+        return ins;
+    }
 
     void *m_sym{};
     ffi_cif m_cif{};
 
-    c_type ret_type{};
-
-    std::vector<c_type> m_params_types;
+    type_ref m_ret;
+    std::vector<type_ref> m_params;
     std::vector<ffi_type *> m_arg_types;
 
-    std::vector<storage_t> m_storage;
-    std::vector<std::string> m_strings;
+    std::vector<std::vector<std::byte>> m_storage;
+    std::deque<std::string> m_strings;
     std::vector<void *> m_values;
 };
 

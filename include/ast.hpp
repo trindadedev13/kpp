@@ -57,9 +57,12 @@ struct namespace_access_expr;
 struct aggregate_expr;
 struct struct_aggregate_expr;
 struct namespace_aggregate_expr;
+struct conditional_expr;
+struct unary_expr;
 
-struct extern_directive_expr;
+struct extern_function_directive_expr;
 struct import_directive_expr;
+struct extern_struct_directive_expr;
 
 struct expr_visitor
 {
@@ -82,9 +85,12 @@ struct expr_visitor
     virtual obj::object_ref<object> visit(aggregate_expr const &) = 0;
     virtual obj::object_ref<object> visit(struct_aggregate_expr const &) = 0;
     virtual obj::object_ref<object> visit(namespace_aggregate_expr const &) = 0;
+    virtual obj::object_ref<object> visit(conditional_expr const &) = 0;
+    virtual obj::object_ref<object> visit(unary_expr const &) = 0;
 
-    virtual obj::object_ref<object> visit(extern_directive_expr const &) = 0;
+    virtual obj::object_ref<object> visit(extern_function_directive_expr const &) = 0;
     virtual obj::object_ref<object> visit(import_directive_expr const &) = 0;
+    virtual obj::object_ref<object> visit(extern_struct_directive_expr const &) = 0;
 
     virtual obj::object_ref<object> invoke_function(function const &fn,
                                                     obj::object_ref<object> self,
@@ -94,7 +100,7 @@ struct expr_visitor
 struct expr
 {
     virtual ~expr() = default;
-    virtual obj::object_ref<object> visit(expr_visitor &) const = 0;
+    virtual obj::object_ref<object> accept(expr_visitor &) const = 0;
     virtual void print_tree(std::string &, const std::string &, bool) const = 0;
 };
 
@@ -130,7 +136,7 @@ struct literal_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -192,7 +198,7 @@ struct block_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -232,7 +238,7 @@ struct function_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -270,7 +276,7 @@ struct call_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -290,22 +296,6 @@ struct call_expr : expr
     }
 };
 
-/** Base for any Directive
- *  *abstract class.
- *  Directive are special expressions
- *  For example:
- *    @import("android") is the import directive
- */
-struct directive_expr : expr
-{
-    expr_ref<expr> name;
-
-    directive_expr(expr_ref<expr> &name_)
-        : name{std::move(name_)}
-    {
-    }
-};
-
 /** Represents a Variable Declaration
  *  a variable declaration starts with let keyword
  *  For example:
@@ -322,7 +312,7 @@ struct var_decl_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -350,7 +340,7 @@ struct return_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -399,7 +389,7 @@ struct binary_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -432,7 +422,7 @@ struct assignment_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -461,7 +451,7 @@ struct identifier_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -497,7 +487,7 @@ struct member_access_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -538,7 +528,7 @@ struct namespace_access_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -584,7 +574,7 @@ struct aggregate_expr : expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -601,7 +591,7 @@ struct namespace_aggregate_expr : aggregate_expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -627,7 +617,7 @@ struct struct_aggregate_expr : aggregate_expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -642,7 +632,105 @@ struct struct_aggregate_expr : aggregate_expr
     }
 };
 
-/** Represents the @extern directive
+/** Represents any conditional
+ * Example
+ *   if (hi) {}
+ *   else {}
+ */
+struct conditional_expr : expr
+{
+    enum class kind
+    {
+        cond_if,
+        cond_while
+    };
+
+    kind cond_kind;
+    expr_ref<expr> cond;
+    expr_ref<block_expr> then_block;
+    expr_ref<expr> else_branch;
+
+    conditional_expr(kind cond_kind_,
+                     expr_ref<expr> cond_,
+                     expr_ref<block_expr> then_block_,
+                     expr_ref<expr> else_branch_)
+        : cond_kind{cond_kind_},
+          cond{std::move(cond_)},
+          then_block{std::move(then_block_)},
+          else_branch{std::move(else_branch_)}
+    {
+    }
+
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    {
+        return visitor.visit(*this);
+    }
+
+    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    {
+        append_tree_prefix(out, prefix, is_last);
+        out += cond_kind == kind::cond_if ? "if\n" : "while\n";
+        auto child = prefix + (is_last ? "    " : "│   ");
+        cond->print_tree(out, child, false);
+        then_block->print_tree(out, child, else_branch == nullptr);
+        if (else_branch)
+            else_branch->print_tree(out, child, true);
+    }
+};
+
+/** Represents an Unary operator
+  * Example
+  * !null 
+  * Returns bool true
+  */
+struct unary_expr : expr
+{
+    enum class op_kind
+    {
+        logical_not
+    };
+
+    op_kind kind;
+    expr_ref<expr> operand;
+
+    unary_expr(op_kind kind_, expr_ref<expr> operand_)
+        : kind{kind_},
+          operand{std::move(operand_)}
+    {
+    }
+
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    {
+        return visitor.visit(*this);
+    }
+
+    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    {
+        append_tree_prefix(out, prefix, is_last);
+        out += "unary not\n";
+
+        auto child_prefix = prefix + (is_last ? "    " : "│   ");
+        operand->print_tree(out, child_prefix, true);
+    }
+};
+
+/** Base for any directive
+ *  *abstract class.
+ *  directive are special expressions
+ *  For example:
+ *    @import("android") is the import directive
+ */
+struct directive_expr : expr
+{
+    expr_ref<expr> name;
+
+    directive_expr(expr_ref<expr> &name_)
+        : name{std::move(name_)}
+    {
+    }
+};
+
+/** Represents the @extern(...) directive
  *  Example:
  *  @extern(
  *    name = "puts", // name
@@ -652,13 +740,13 @@ struct struct_aggregate_expr : aggregate_expr
  *  )
  *  NOTE: you can omit the emit the arg labels, the important is the order.
  */
-struct extern_directive_expr : directive_expr
+struct extern_function_directive_expr : directive_expr
 {
     expr_ref<expr> ret_type;
     expr_ref<expr> lib;
     std::vector<expr_ref<expr>> params_types;
 
-    extern_directive_expr(expr_ref<expr> &name_,
+    extern_function_directive_expr(expr_ref<expr> &name_,
                           expr_ref<expr> &ret_type_,
                           expr_ref<expr> &lib_,
                           std::vector<expr_ref<expr>> &params_types_)
@@ -669,7 +757,7 @@ struct extern_directive_expr : directive_expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -713,7 +801,7 @@ struct import_directive_expr : directive_expr
     {
     }
 
-    obj::object_ref<object> visit(expr_visitor &visitor) const override
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -729,6 +817,75 @@ struct import_directive_expr : directive_expr
         out += "module\n";
 
         name->print_tree(out, child_prefix + "    ", true);
+    }
+};
+
+/** Represents the @extern struct directive 
+  * Example
+  * @extern
+  * struct Color do
+  *  let r: uchar
+  *  let g: uchar
+  *  let b: uchar
+  *  let a: uchar
+  * end
+  */
+struct extern_struct_directive_expr : directive_expr
+{
+    struct field
+    {
+        expr_ref<expr> name;
+        expr_ref<expr> type;
+    };
+
+    std::vector<field> fields;
+
+    extern_struct_directive_expr(
+        expr_ref<expr> name_,
+        std::vector<field> fields_
+    )
+        : directive_expr{name_},
+          fields{std::move(fields_)}
+    {
+    }
+
+    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    {
+        return visitor.visit(*this);
+    }
+
+    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    {
+        append_tree_prefix(out, prefix, is_last);
+        out += "extern struct\n";
+
+        const auto child_prefix = prefix + (is_last ? "    " : "│   ");
+
+        append_tree_prefix(out, child_prefix, false);
+        out += "name\n";
+
+        name->print_tree(out, child_prefix + "│   ", true);
+
+        for (std::size_t i = 0; i < fields.size(); ++i)
+        {
+            const auto &field = fields[i];
+            const bool last = i + 1 == fields.size();
+
+            append_tree_prefix(out, child_prefix, last);
+            out += "field\n";
+
+            const auto field_prefix = child_prefix + (last ? "    " : "│   ");
+
+            append_tree_prefix(out, field_prefix, false);
+            out += "name\n";
+
+            field.name->print_tree(out, field_prefix + "│   ", true);
+
+            append_tree_prefix(out, field_prefix, true);
+            out += "type\n";
+
+            field.type->print_tree(out, field_prefix + "    ", true);
+        }
     }
 };
 

@@ -24,7 +24,6 @@
 #include <iostream>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "ast.hpp"
@@ -47,8 +46,11 @@ struct parser
 private:
     ast::expr_ref<ast::expr> parse_expr(void);
     ast::expr_ref<ast::expr> parse_assignment(void);
+    ast::expr_ref<ast::expr> parse_equality();
+    ast::expr_ref<ast::expr> parse_comparison(void);
     ast::expr_ref<ast::expr> parse_additive(void);
     ast::expr_ref<ast::expr> parse_multiplicative(void);
+    ast::expr_ref<ast::expr> parse_unary(void);
     ast::expr_ref<ast::expr> parse_postfix(void);
     ast::expr_ref<ast::expr> parse_primary(void);
 
@@ -64,14 +66,19 @@ private:
 
     ast::expr_ref<ast::call_expr> parse_call(ast::expr_ref<ast::expr>);
     ast::expr_ref<ast::var_decl_expr> parse_var_decl(void);
-    ast::expr_ref<ast::directive_expr> parse_directive(const token &);
     ast::expr_ref<ast::return_expr> parse_return(void);
     ast::expr_ref<ast::block_expr> parse_block(void);
     ast::expr_ref<ast::aggregate_expr> parse_aggregate(const std::string &);
     ast::expr_ref<ast::struct_aggregate_expr> parse_struct(void);
     ast::expr_ref<ast::namespace_aggregate_expr> parse_namespace(void);
 
-    ast::expr_ref<ast::extern_directive_expr> parse_extern_directive(void);
+    ast::expr_ref<ast::conditional_expr> parse_cond(ast::conditional_expr::kind);
+    ast::expr_ref<ast::conditional_expr> parse_if(void);
+    ast::expr_ref<ast::conditional_expr> parse_while(void);
+
+    ast::expr_ref<ast::directive_expr> parse_directive(const token &);
+    ast::expr_ref<ast::extern_function_directive_expr> parse_extern_function_directive(void);
+    ast::expr_ref<ast::extern_struct_directive_expr> parse_extern_struct_directive(void);
     ast::expr_ref<ast::import_directive_expr> parse_import_directive(void);
 
     const token *advance();
@@ -90,6 +97,12 @@ private:
         if (m_pos > 0)
             return &m_fi.tokens.at(m_pos - 1);
         return nullptr;
+    }
+
+    bool is_keyword(std::string const &s)
+    {
+        auto t = current();
+        return t && t->get_kind() == token::kind::keyword && t->get_value() == s;
     }
 
     template <typename... Args>

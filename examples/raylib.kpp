@@ -1,0 +1,94 @@
+// this example opens a window using raylib
+// here you can see how to use:
+// extern functions
+// extern structures
+// declaring variables
+// while and if
+// function calls
+// method calls
+
+@extern
+struct Color
+do
+  let r: uchar
+  let g: uchar
+  let b: uchar
+  let a: uchar
+end
+
+// here we declare the extern function "InitWindow"
+// you may provide the name of the function (name =)
+// the return type (ret =)
+// and where's the library located.
+//
+// as you can see, after library, the arguments are not named
+// it's because they-re the paramether types
+// like: InitWindow(int, int, pointer),
+// NOTE: this way of describing the params types is temporary
+// it will be changed to array type, when i implement arrays in the language
+// but since there's no arrays yet, i did this.
+//
+// And, you can see that, in the others @extern i didn't used the arguments labels (name=, lib=)
+// that's because you don't need to label them
+// you can just set it
+// NOTE: the labeled arguments syntax is a special case for directives since "name = ret" is an assignment
+//   if you try to use it in an common function call, the interpreter will try to assign the variable
+//   and it'll not work, unless the variable exists
+let init_window = @extern(
+  name = "InitWindow",
+  ret = "void",
+  lib = "raylib",
+  "int",
+  "int",
+  "pointer")
+let window_should_close = @extern("WindowShouldClose", "bool", "raylib")
+let close_window = @extern("CloseWindow", "void", "raylib")
+let begin_drawing = @extern("BeginDrawing", "void", "raylib")
+let end_drawing = @extern("EndDrawing", "void", "raylib")
+let clear_background = @extern("ClearBackground", "void", "raylib", "Color")
+let draw_text = @extern("DrawText", "void", "raylib", "pointer", "int", "int", "int", "Color")
+
+// here we use the extern struct Color.
+// we use the generated 'new' static method to create an instance of it
+let background = Color::new(30, 30, 46, 255)
+let text_color = Color::new(255,255,255,255)
+
+// here's the if-else, same as in other languages
+// you can change the boolean below to see
+// Btw, even thought i prefer the do..end syntax
+// i don't recommend you using here, because it need some fixes
+// this if with do..end would be:
+// if (wide) do
+//   60
+// end else do
+//   30
+// end
+// i'll change it to have the end only in the end, but i won't do this now
+// so until i do this, just use the {..}
+let wide = true
+let text_size = if (wide) {
+  60
+} else {
+  30
+}
+
+// Here we call the init
+// as you can see, we can provide the string directly to the 'pointer' argument
+// and the interpreter will manage to cast it correctly
+init_window(800, 600, "KPP + Raylib")
+
+// well, here's the while, there's nothing different from other languages
+// just a condition and a block
+while (!window_should_close())
+do
+  begin_drawing()
+  clear_background(background)
+  draw_text(
+        "Hello, from kilate!",
+        100, 100,
+        text_size, text_color
+  )
+  end_drawing()
+end
+
+close_window()

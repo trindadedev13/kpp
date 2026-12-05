@@ -7,7 +7,9 @@
 #include <format>
 #include <string>
 
+#include "error.hpp"
 #include "object/object.hpp"
+#include "object/o_bool.hpp"
 
 namespace kpp::obj
 {
@@ -75,6 +77,34 @@ private:
                                   {
                                       return make_object<int_object>(obj_cast<int>(*self) /
                                                                      obj_cast<int>(*args.at(0)));
+                                  }));
+
+        define_method("mod",
+                      make_method("mod",
+                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  {
+                                      auto rhs = obj_cast<int>(*args.at(0));
+                                      if (rhs == 0)
+                                          panic("modulo by zero");
+                                      return make_object<int_object>(obj_cast<int>(*self) % rhs);
+                                  }));
+
+        define_method("equals",
+                      make_method("equals",
+                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  {
+                                      /** 5 == "5" is just false, not an error */
+                                      auto other = std::dynamic_pointer_cast<int_object>(args.at(0));
+                                      return make_object<bool_object>(
+                                          other && obj_cast<int>(*self) == obj_cast<int>(*other));
+                                  }));
+
+        define_method("less_than",
+                      make_method("less_than",
+                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  {
+                                      return make_object<bool_object>(obj_cast<int>(*self) <
+                                                                      obj_cast<int>(*args.at(0)));
                                   }));
     }
 

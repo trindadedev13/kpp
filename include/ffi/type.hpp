@@ -21,6 +21,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <ffi.h>
 
@@ -49,7 +50,9 @@ enum class c_type
     ulong,
     uint,
 
-    pointer
+    bool_,
+    pointer,
+    struct_
 };
 
 constexpr std::optional<c_type> to_c_type(std::string_view str)
@@ -93,6 +96,8 @@ constexpr std::optional<c_type> to_c_type(std::string_view str)
     if (str == "ulong")
         return c_type::ulong;
 
+    if (str == "bool")
+        return c_type::bool_;
     if (str == "pointer")
         return c_type::pointer;
 
@@ -142,8 +147,12 @@ constexpr std::string to_string(c_type type)
     case c_type::ulong:
         return "ulong";
 
+    case c_type::bool_:
+        return "bool";
     case c_type::pointer:
         return "pointer";
+    case c_type::struct_:
+        return "struct";
     }
 
     return "<unknown>";
@@ -192,8 +201,12 @@ inline ffi_type *to_ffi_type(c_type type)
     case c_type::ulong:
         return &ffi_type_ulong;
 
+    case c_type::bool_:
+        return &ffi_type_uint8;
     case c_type::pointer:
         return &ffi_type_pointer;
+    case c_type::struct_:
+        return nullptr;
     }
 
     return nullptr;

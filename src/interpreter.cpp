@@ -30,6 +30,7 @@
 #include "ast.hpp"
 #include "error.hpp"
 #include "ffi/fn.hpp"
+#include "ffi/struct.hpp"
 #include "ffi/type.hpp"
 #include "function.hpp"
 #include "method.hpp"
@@ -80,7 +81,7 @@ auto interpreter::run(void) -> obj::object_ref<object>
 
     obj::object_ref<object> last;
     for (auto &expr : body)
-        last = expr->visit(*this);
+        last = expr->accept(*this);
 
     return last;
 }
@@ -142,7 +143,7 @@ to_objects(ast::expr_visitor &visitor, std::vector<ast::expr_ref<ast::expr>> con
     std::vector<obj::object_ref<object>> vs;
     for (auto &expr : args)
     {
-        auto v = expr->visit(visitor);
+        auto v = expr->accept(visitor);
         vs.push_back(v);
     }
     return vs;
@@ -155,7 +156,7 @@ auto interpreter::run_block(ast::block_expr const &block) -> obj::object_ref<obj
     obj::object_ref<object> last;
     for (auto &e : block.body)
         /** the last expr is the return value of block */
-        last = e->visit(*this);
+        last = e->accept(*this);
 
     m_scopes.pop_back();
 
@@ -232,7 +233,7 @@ auto interpreter::exec(obj::object_ref<object> callee, std::vector<obj::object_r
 
 auto interpreter::visit(ast::call_expr const &expr) -> obj::object_ref<object>
 {
-    auto callee = expr.callee->visit(*this);
+    auto callee = expr.callee->accept(*this);
 
     if (callee->get_type() == obj::get_function_type() ||
         callee->get_type() == obj::get_method_type())
@@ -258,14 +259,14 @@ auto interpreter::visit(ast::call_expr const &expr) -> obj::object_ref<object>
 
 auto interpreter::visit(ast::var_decl_expr const &expr) -> obj::object_ref<object>
 {
-    auto val = expr.val->visit(*this);
+    auto val = expr.val->accept(*this);
     current_scope().define(expr.name, val);
     return val;
 }
 
 auto interpreter::visit(ast::return_expr const &expr) -> obj::object_ref<object>
 {
-    return expr.val->visit(*this);
+    return expr.val->accept(*this);
 }
 
 auto interpreter::visit(ast::binary_expr const &expr) -> obj::object_ref<object>
@@ -280,8 +281,13 @@ auto interpreter::visit(ast::binary_expr const &expr) -> obj::object_ref<object>
         return call_function(mtd.fn, left, args);
     };
 
-    auto left = expr.left->visit(*this);
-    auto right = expr.right->visit(*this);
+    auto make_bool = [](bool v)
+    {
+        return obj::make_object<obj::bool_object>(v);
+    };
+
+    auto left = expr.left->accept(*this);
+    auto right = expr.right->accept(*this);
     switch (expr.kind)
     {
     case ast::binary_expr::op_kind::add:
@@ -292,6 +298,31 @@ auto interpreter::visit(ast::binary_expr const &expr) -> obj::object_ref<object>
         return call_mtd(left, right, "times");
     case ast::binary_expr::op_kind::div:
         return call_mtd(left, right, "div");
+    case ast::binary_expr::op_kind::mod:
+        return call_mtd(left, right, "mod");
+    case ast::binary_expr::op_kind::equals:
+    {
+        /** if left doesn't override the equals, we just compare refs */
+        if (!left->get_method("equals"))
+            return make_bool(left == right);
+        return call_mtd(left, right, "equals");
+    }
+    case ast::binary_expr::op_kind::not_equals:
+    {
+        /** same as equals, see it's case. */
+        if (!left->get_method("equals"))
+            return make_bool(left != right);
+        return make_bool(!obj::is_true(call_mtd(left, right, "equals")));
+    }
+    case ast::binary_expr::op_kind::less_than:
+        return call_mtd(left, right, "less_than");
+    case ast::binary_expr::op_kind::greater_than:
+        return call_mtd(right, left, "less_than");
+    case ast::binary_expr::op_kind::less_than_or_equal:
+        return make_bool(!obj::is_true(call_mtd(right, left, "less_than")));
+    case ast::binary_expr::op_kind::greater_than_or_equal:
+        return make_bool(!obj::is_true(call_mtd(left, right, "less_than")));
+
     default:
         todo();
     }
@@ -299,7 +330,7 @@ auto interpreter::visit(ast::binary_expr const &expr) -> obj::object_ref<object>
 
 auto interpreter::visit(ast::assignment_expr const &expr) -> obj::object_ref<object>
 {
-    auto value = expr.val->visit(*this);
+    auto value = expr.val->accept(*this);
 
     if (ctx == context::directive)
         return value;
@@ -314,7 +345,7 @@ auto interpreter::visit(ast::assignment_expr const &expr) -> obj::object_ref<obj
 
     if (auto *member = dynamic_cast<ast::member_access_expr *>(expr.target.get()))
     {
-        auto obj = member->obj->visit(*this);
+        auto obj = member->obj->accept(*this);
 
         if (!obj)
             panic("null assignment target: {}", member->name);
@@ -342,7 +373,7 @@ auto interpreter::visit(ast::identifier_expr const &expr) -> obj::object_ref<obj
 
 auto interpreter::visit(ast::member_access_expr const &expr) -> obj::object_ref<object>
 {
-    auto obj = expr.obj->visit(*this);
+    auto obj = expr.obj->accept(*this);
 
     if (!obj)
         panic("null object in member access: {}", expr.name);
@@ -372,7 +403,7 @@ auto interpreter::visit(ast::member_access_expr const &expr) -> obj::object_ref<
 
 auto interpreter::visit(ast::namespace_access_expr const &expr) -> obj::object_ref<object>
 {
-    auto obj = expr.obj->visit(*this);
+    auto obj = expr.obj->accept(*this);
 
     auto type = std::dynamic_pointer_cast<obj::type_object>(obj);
     if (!type)
@@ -413,9 +444,9 @@ auto interpreter::visit(ast::struct_aggregate_expr const &expr) -> obj::object_r
         else if (auto *var = dynamic_cast<ast::var_decl_expr *>(e.get()))
         {
             if (var->name != upper_case(var->name))
-                struct_type->define_property(var->name, var->val->visit(*this));
+                struct_type->define_property(var->name, var->val->accept(*this));
             else
-                struct_type->define_static_property(var->name, var->val->visit(*this));
+                struct_type->define_static_property(var->name, var->val->accept(*this));
         }
     }
 
@@ -446,35 +477,33 @@ auto interpreter::visit(ast::namespace_aggregate_expr const &expr) -> obj::objec
     todo();
 }
 
-auto interpreter::visit(ast::extern_directive_expr const &expr) -> obj::object_ref<object>
+auto interpreter::visit(ast::extern_function_directive_expr const &expr) -> obj::object_ref<object>
 {
     ctx = context::directive;
-    auto name = expr.name->visit(*this)->to_str();
-    auto ret = expr.ret_type->visit(*this)->to_str();
-    auto lib = expr.lib->visit(*this)->to_str();
+    auto name = expr.name->accept(*this)->to_str();
+    auto ret = expr.ret_type->accept(*this)->to_str();
+    auto lib = expr.lib->accept(*this)->to_str();
 
     auto so = soman.load(get_lib_full(lib));
     auto sym = so->sym(name);
     if (!sym)
         panic("no sym found for {} from {} due to {}", name, lib, so->get_error());
 
-    auto ct_ret = ffi::to_c_type(ret);
-    std::vector<ffi::c_type> ct_pts{};
-    for (auto &p : expr.params_types)
+    auto resolve = [](std::string const &s)
     {
-        auto s = p->visit(*this)->to_str();
-        auto ct = ffi::to_c_type(s);
-        if (ct)
-            ct_pts.push_back(ct.value());
-        else
-            panic("expected a valid CType as param type, not {}", s);
-    }
+        auto t = ffi::resolve_type(s);
+        if (!t)
+            panic("expected a valid CType or extern struct, not {}", s);
+        return *t;
+    };
 
-    if (!ct_ret)
-        panic("expected a valid CType as return type, not {}", ret);
+    auto ret_t = resolve(ret);
+    std::vector<ffi::type_ref> pts;
+    for (auto &p : expr.params_types)
+        pts.push_back(resolve(p->accept(*this)->to_str()));
 
-    auto f = std::make_shared<ffi::fn>(ct_pts, ct_ret.value(), sym);
-    auto n = std::make_shared<native_function>(name, f, ct_ret.value());
+    auto f = std::make_shared<ffi::fn>(std::move(pts), ret_t, sym);
+    auto n = std::make_shared<native_function>(name, f, ret_t.kind);
     auto o = obj::make_object<obj::function_object>(n);
     current_scope().define(name, o);
     ctx = context::default_;
@@ -483,6 +512,118 @@ auto interpreter::visit(ast::extern_directive_expr const &expr) -> obj::object_r
 
 auto interpreter::visit(ast::import_directive_expr const &expr) -> obj::object_ref<object>
 {
+    todo();
+}
+
+static std::string ident_name(ast::expr const &e, char const *what)
+{
+    if (auto *id = dynamic_cast<ast::identifier_expr const *>(&e))
+        return id->name;
+    panic("expected an identifier as {}", what);
+}
+
+auto interpreter::directive_text(ast::expr const &e) -> std::string
+{
+    if (auto *id = dynamic_cast<ast::identifier_expr const *>(&e))
+        return id->name;
+
+    if (auto *block = dynamic_cast<ast::block_expr const *>(&e))
+        return run_block(*block)->to_str();
+
+    return e.accept(*this)->to_str();
+}
+
+auto interpreter::visit(ast::extern_struct_directive_expr const &expr) -> obj::object_ref<object>
+{
+    ctx = context::directive;
+
+    auto name = directive_text(*expr.name);
+
+    std::vector<std::pair<std::string, ffi::c_type>> decls;
+    for (auto const &f : expr.fields)
+    {
+        auto field_name = directive_text(*f.name);
+        auto type_name = directive_text(*f.type);
+
+        auto ct = ffi::to_c_type(type_name);
+        if (!ct || *ct == ffi::c_type::void_)
+            panic("invalid type {} for field {}.{}", type_name, name, field_name);
+
+        decls.emplace_back(std::move(field_name), *ct);
+    }
+
+    ctx = context::default_;
+
+    auto layout = std::make_shared<ffi::struct_layout>(name, std::move(decls));
+    ffi::struct_registry()[name] = layout;
+
+    auto struct_type =
+        obj::make_object<obj::type_object>(name, obj::get_type_type(), obj::get_type_type());
+
+    for (auto const &f : layout->fields)
+        struct_type->define_property(f.name, obj::make_object<obj::null_object>());
+
+    struct_type->define_method(
+        "new",
+        obj::make_method("new",
+                         [struct_type, layout](obj::object_ref<object>,
+                                               std::vector<obj::object_ref<object>> const &args,
+                                               ast::expr_visitor &) -> obj::object_ref<object>
+                         {
+                             if (args.size() != layout->fields.size())
+                                 panic("{} expects {} fields, got {}",
+                                       layout->name,
+                                       layout->fields.size(),
+                                       args.size());
+
+                             auto ins = obj::make_object<obj::struct_object>(struct_type);
+                             for (std::size_t i = 0; i < args.size(); ++i)
+                                 ins->define_property(layout->fields[i].name, args[i]);
+                             return ins;
+                         }));
+
+    obj::deftypes.user_types[name] = struct_type;
+    return struct_type;
+}
+
+auto interpreter::visit(ast::conditional_expr const &expr) -> obj::object_ref<object>
+{
+    using ck = ast::conditional_expr::kind;
+
+    /** while */
+    if (expr.cond_kind == ck::cond_while)
+    {
+        obj::object_ref<object> last = obj::make_object<obj::null_object>();
+        while (obj::is_true(expr.cond->accept(*this)))
+            last = run_block(*expr.then_block);
+        return last;
+    }
+
+    /** if */
+
+    if (obj::is_true(expr.cond->accept(*this)))
+        return run_block(*expr.then_block);
+
+    if (expr.else_branch)
+    {
+        /** else block */
+        if (auto *b = dynamic_cast<ast::block_expr const *>(expr.else_branch.get()))
+            return run_block(*b);
+        /** else if */
+        return expr.else_branch->accept(*this);
+    }
+
+    return obj::make_object<obj::null_object>();
+}
+
+auto interpreter::visit(ast::unary_expr const &expr) -> obj::object_ref<object>
+{
+    auto v = expr.operand->accept(*this);
+    switch (expr.kind)
+    {
+    case ast::unary_expr::op_kind::logical_not:
+        return obj::make_object<obj::bool_object>(!obj::is_true(v));
+    }
     todo();
 }
 

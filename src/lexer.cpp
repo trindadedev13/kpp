@@ -134,6 +134,23 @@ file_info &lexer::tokenize()
                 advance();
             continue;
         }
+        
+        auto nx = next();
+        auto two = [&](char a, char b, token::kind k)
+        {
+            if (ch != a || nx != b)
+                return false;
+            push_token(std::string{a, b}, k);
+            advance(2);
+            return true;
+        };
+
+        if (two('=', '=', token::kind::equals_equals) ||
+            two('!', '=', token::kind::bang_equals) ||
+            two('<', '=', token::kind::less_equal) ||
+            two('>', '=', token::kind::greater_equal) ||
+            two('-', '>', token::kind::arrow))
+            continue;
 
         if (auto kind = token::symbols[static_cast<unsigned char>(ch)])
         {
@@ -162,13 +179,6 @@ file_info &lexer::tokenize()
         else if (ch == ';')
         {
             advance();
-            continue;
-        }
-
-        if (m_fi.content.substr(m_pos).starts_with("->"))
-        {
-            advance(2);
-            push_token("->", token::kind::arrow);
             continue;
         }
 

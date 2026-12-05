@@ -1,0 +1,69 @@
+// In this example you'll see
+// how to use structs.
+
+// see the explanation in raylib.kpp
+let puts = @extern(
+  name = "puts",
+  ret = "int",
+  lib = "c",
+  "pointer"
+)
+
+// to declare a struct you use the "struct" keyword
+// followed by the struct name and the block
+struct counter
+do
+  // you can define member variables
+  // and you need to provide a value
+  // even if it's just null.
+  let count = 0
+
+  // the initialize method, basically the constructor
+  // this is called when you do counter::new
+  // as you can see, you receive the instance of it 
+  // as the first argument
+  // the instance is already valid, you can use it safely
+  work initialize(self, initial)
+  do
+    self.count = initial
+  end
+
+  // here we declare/override the plus operator method
+  // it's called by the language
+  // when you use the operator + (addition)
+  // just like in ruby
+  work plus(self, other)
+  do
+    self.count = self.count + other
+  end
+
+  // the same as "plus" but for - (subtraction)
+  work minus(self, other)
+  do
+    if (self.count == 0)
+    do
+      // we are returning null, cause the language parser always
+      // expects for a value in return
+      // it may be changed soon, but don't change too much in the code lol
+      return null
+    end
+
+    self.count = self.count - other
+  end
+end
+
+// here we instanciate the counter struct
+// well, you may notice that there's no 'new' method declared by us
+// that's because the interpreter itself creates it for us
+// 'new' allocates the struct and calls the 'initialize' method
+// just like ruby lol
+let cnt = counter::new(1)
+
+// this while will run until cnt.count reaches 5
+while (cnt.count < 5)
+do
+  cnt + 1
+end
+
+// just print the count using C puts
+puts(cnt.count)

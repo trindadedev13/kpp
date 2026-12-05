@@ -65,6 +65,10 @@ std::string kind_to_string(const token::kind &kind)
         return "slash";
     case token::kind::back_slash:
         return "back_slash";
+    case token::kind::less_than:
+        return "less_than";
+    case token::kind::greater_than:
+        return "greater_than";
     case token::kind::string_lit:
         return "string";
     case token::kind::number_lit:

@@ -118,6 +118,7 @@ private:
                        obj::object_ref<object> self,
                        std::vector<obj::object_ref<object>> args) -> obj::object_ref<object>;
     auto run_block(ast::block_expr const &) -> obj::object_ref<object>;
+    auto directive_text(ast::expr const &e) -> std::string;
 
     auto visit(ast::literal_expr<std::string> const &) -> obj::object_ref<object> override;
     auto visit(ast::literal_expr<int> const &) -> obj::object_ref<object> override;
@@ -137,9 +138,12 @@ private:
     auto visit(ast::aggregate_expr const &) -> obj::object_ref<object> override;
     auto visit(ast::struct_aggregate_expr const &) -> obj::object_ref<object> override;
     auto visit(ast::namespace_aggregate_expr const &) -> obj::object_ref<object> override;
+    auto visit(ast::conditional_expr const &) -> obj::object_ref<object> override;
+    auto visit(ast::unary_expr const &) -> obj::object_ref<object> override;
 
-    auto visit(ast::extern_directive_expr const &) -> obj::object_ref<object> override;
+    auto visit(ast::extern_function_directive_expr const &) -> obj::object_ref<object> override;
     auto visit(ast::import_directive_expr const &) -> obj::object_ref<object> override;
+    auto visit(ast::extern_struct_directive_expr const &) -> obj::object_ref<object> override;
 
     auto invoke_function(function const &fn,
                          obj::object_ref<object> self,

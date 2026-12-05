@@ -50,6 +50,14 @@ auto make_method(std::string const &name, native_method_fn fn) -> object_ref<obj
 auto make_method(object_ref<object> self, std::string const &name, native_method_fn fn)
     -> object_ref<object>;
 
+/** check if the object is true
+ *  it follows almost the same logic as C.
+ *  null_object -> false.
+ *  0 -> false, and any integer greater than 0 is true.
+ *  and if it's a bool_object, we just return the value.
+ */
+bool is_true(object_ref<object> obj);
+
 } // namespace obj
 
 struct object : public std::enable_shared_from_this<object>
@@ -125,7 +133,8 @@ struct type_object : public object
         return std::format("<type {}>", get_name());
     }
 
-    auto get_static_property(std::string const &name) -> std::expected<object_ref<object>, std::string>;
+    auto get_static_property(std::string const &name)
+        -> std::expected<object_ref<object>, std::string>;
     void define_static_property(std::string const &name, object_ref<object>);
     auto set_static_property(std::string const &name, object_ref<object>)
         -> std::expected<void, std::string>;
