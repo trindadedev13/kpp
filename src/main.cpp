@@ -84,28 +84,25 @@ int main(int argc, char **argv)
     ::g_argc = argc;
     ::g_argv = argv;
 
-    auto op = std::string{argv[1]};
-    if (op == "compile" || op == "c")
-    {
-        std::vector<std::string> files;
+    std::vector<std::string> files;
 
-        for (auto i{2}; i < argc; i++)
+    for (auto i{1}; i < argc; i++)
+    {
+        auto value = std::string{argv[i]};
+        if (value.starts_with('-'))
         {
-            auto value = std::string{argv[i]};
-            if (value.starts_with('-'))
-            {
-                value.erase(0, 1);
-                if (value == "d" || value == "dump")
-                    g_dump = true;
-            }
-            else
-                files.push_back(argv[i]);
+            value.erase(0, 1);
+            if (value == "d" || value == "dump")
+                g_dump = true;
         }
-        for (auto &file : files)
-        {
-            if (files.size() > 1)
-                std::println("{}:", file);
-            compile(file);
-        }
+        else
+            files.push_back(argv[i]);
     }
+    for (auto &file : files)
+    {
+        if (files.size() > 1)
+            std::println("{}:", file);
+        compile(file);
+    }
+    return 0;
 }
