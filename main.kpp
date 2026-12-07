@@ -1,0 +1,18 @@
+struct person {
+	let name = null
+
+	work initialize(self, name) {
+		self.name = name
+	}
+
+	work get_name(self) {
+		return self.name
+	}
+}
+
+let puts = @extern("puts", "int", "c", "pointer")
+let eu = person::new("aquiles")
+
+// here we call from the type
+// passing the instance as first param
+puts(person::get_name(eu))

@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <print>
 #include <string>
 #include <vector>
 
@@ -413,8 +414,22 @@ auto interpreter::visit(ast::namespace_access_expr const &expr) -> obj::object_r
     if (auto mtd_o = type->get_method(expr.name); mtd_o)
     {
         auto mtd = obj::obj_cast<method &>(*mtd_o.value());
-        mtd.self = obj;
-        return mtd_o.value();
+
+        // we return a wrapper that checks
+        // if the first argument is the same type as the obj type
+        // like:: car::get_engine(carInstance)
+        // carInstance is an instance of car, so we "send" the instance
+        // as self instead of the type.
+        return obj::make_method(expr.name,
+                                [this, type, mtd](obj::object_ref<object>,
+                                                  std::vector<obj::object_ref<object>> const &args,
+                                                  ast::expr_visitor &)
+                                {
+                                    if (!args.empty() && args[0]->get_type() == type)
+                                        return call_function(
+                                            mtd.fn, args[0], {args.begin() + 1, args.end()});
+                                    return call_function(mtd.fn, type, args);
+                                });
     }
 
     /** static property */
