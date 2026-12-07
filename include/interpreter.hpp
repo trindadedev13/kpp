@@ -137,7 +137,6 @@ private:
     auto visit(ast::namespace_access_expr const &) -> obj::object_ref<object> override;
     auto visit(ast::aggregate_expr const &) -> obj::object_ref<object> override;
     auto visit(ast::struct_aggregate_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::namespace_aggregate_expr const &) -> obj::object_ref<object> override;
     auto visit(ast::conditional_expr const &) -> obj::object_ref<object> override;
     auto visit(ast::unary_expr const &) -> obj::object_ref<object> override;
 

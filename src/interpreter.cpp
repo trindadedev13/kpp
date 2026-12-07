@@ -487,11 +487,6 @@ auto interpreter::visit(ast::struct_aggregate_expr const &expr) -> obj::object_r
     return struct_type;
 }
 
-auto interpreter::visit(ast::namespace_aggregate_expr const &expr) -> obj::object_ref<object>
-{
-    todo();
-}
-
 auto interpreter::visit(ast::extern_function_directive_expr const &expr) -> obj::object_ref<object>
 {
     ctx = context::directive;

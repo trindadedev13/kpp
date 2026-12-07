@@ -56,7 +56,6 @@ struct member_access_expr;
 struct namespace_access_expr;
 struct aggregate_expr;
 struct struct_aggregate_expr;
-struct namespace_aggregate_expr;
 struct conditional_expr;
 struct unary_expr;
 
@@ -84,7 +83,6 @@ struct expr_visitor
     virtual obj::object_ref<object> visit(namespace_access_expr const &) = 0;
     virtual obj::object_ref<object> visit(aggregate_expr const &) = 0;
     virtual obj::object_ref<object> visit(struct_aggregate_expr const &) = 0;
-    virtual obj::object_ref<object> visit(namespace_aggregate_expr const &) = 0;
     virtual obj::object_ref<object> visit(conditional_expr const &) = 0;
     virtual obj::object_ref<object> visit(unary_expr const &) = 0;
 
@@ -577,32 +575,6 @@ struct aggregate_expr : expr
     obj::object_ref<object> accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
-    }
-};
-
-/** Represents an Namespace, see @aggregate_expr */
-struct namespace_aggregate_expr : aggregate_expr
-{
-    std::string name;
-
-    namespace_aggregate_expr(std::string name_, expr_ref<block_expr> block_)
-        : aggregate_expr(std::move(block_)),
-          name{name_}
-    {
-    }
-
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
-    {
-        return visitor.visit(*this);
-    }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
-    {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("namespace {} \n", name);
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        block->print_tree(out, child_prefix, true);
     }
 };
 

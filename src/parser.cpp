@@ -331,8 +331,6 @@ ast::expr_ref<ast::expr> parser::parse_primary()
             return parse_return();
         else if (kw->get_value() == "struct")
             return parse_struct();
-        else if (kw->get_value() == "namespace")
-            return parse_namespace();
         else if (kw->get_value() == "if")
             return parse_if();
         else if (kw->get_value() == "while")
@@ -566,28 +564,6 @@ ast::expr_ref<ast::struct_aggregate_expr> parser::parse_struct()
         error(*previous(), "invalid node block");
 
     return ast::make_expr<ast::struct_aggregate_expr>(name->get_value(), std::move(block));
-}
-
-ast::expr_ref<ast::namespace_aggregate_expr> parser::parse_namespace()
-{
-    consume(token::kind::keyword); // namespace
-    auto name = consume(token::kind::identifier);
-    if (!name)
-        error(*previous(), "expected a identifier after namespace keyword");
-
-    auto next = current();
-    if (!next)
-        error(*previous(), "expected block found EOF.");
-
-    if (!next->is_block_start())
-        error(*previous(), "expected block start, got {}", next->get_kind());
-
-    advance();
-    auto block = parse_block();
-    if (!block)
-        error(*previous(), "invalid node block");
-
-    return ast::make_expr<ast::namespace_aggregate_expr>(name->get_value(), std::move(block));
 }
 
 ast::expr_ref<ast::extern_function_directive_expr> parser::parse_extern_function_directive(void)

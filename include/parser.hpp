@@ -70,7 +70,6 @@ private:
     ast::expr_ref<ast::block_expr> parse_block(void);
     ast::expr_ref<ast::aggregate_expr> parse_aggregate(const std::string &);
     ast::expr_ref<ast::struct_aggregate_expr> parse_struct(void);
-    ast::expr_ref<ast::namespace_aggregate_expr> parse_namespace(void);
 
     ast::expr_ref<ast::conditional_expr> parse_cond(ast::conditional_expr::kind);
     ast::expr_ref<ast::conditional_expr> parse_if(void);
