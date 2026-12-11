@@ -24,8 +24,11 @@ struct struct_object : object
     }
 
     std::string get_name() const override;
-    std::string to_str() const override;
     std::string repr() const override;
+
+    std::string to_str() const override {
+        return to_str(0);
+    }
 
     void define_property(std::string const &name, obj::object_ref<object> value) override;
 
@@ -41,6 +44,8 @@ struct struct_object : object
 
 private:
     std::unordered_map<std::string, obj::object_ref<object>> m_properties;
+
+    std::string to_str(std::size_t indent) const;
 };
 
 } // namespace kpp::obj

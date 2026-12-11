@@ -22,23 +22,29 @@ std::string struct_object::get_name() const
     return get_type_c()->get_name();
 }
 
-std::string struct_object::to_str() const
+std::string
+struct_object::to_str(std::size_t indent) const
 {
-    std::string res = get_name() + " { ";
+    std::string padding(indent, ' ');
+    std::string child_padding(indent + 4, ' ');
 
-    bool first = true;
+    std::string res = get_name() + " {\n";
+
     for (auto const &[name, value] : m_properties)
     {
-        if (!first)
-            res += ", ";
-        first = false;
-        res += name + " = " + value->to_str();
+        res += child_padding + name + " = ";
+
+        if (auto const *obj = dynamic_cast<struct_object *>(value.get()))
+            res += obj->to_str(indent + 4);
+        else
+            res += value->to_str();
+
+        res += "\n";
     }
 
-    res += " }";
+    res += padding + "}";
     return res;
 }
-
 std::string struct_object::repr() const
 {
     return std::format("<struct {}>", get_name());
