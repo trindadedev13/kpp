@@ -15,3 +15,5 @@ BinPackParameters: false
 Cpp11BracedListStyle: true
 
 PackConstructorInitializers: Never
+
+IndentPPDirectives: AfterHash
