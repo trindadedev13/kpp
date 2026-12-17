@@ -23,8 +23,15 @@ struct struct_object : object
         register_methods();
     }
 
-    std::string get_name() const override;
-    std::string repr() const override;
+    std::string get_name() const override
+    {
+        return get_type_c()->get_name();
+    }
+
+    std::string repr() const override
+    {
+        return std::format("<struct {}>", get_name());
+    }
 
     std::string to_str() const override {
         return to_str(0);

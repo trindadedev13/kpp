@@ -12,9 +12,6 @@
 namespace kpp::obj
 {
 
-template <>
-inline bool obj_cast<bool>(object &value);
-
 struct bool_object : public object
 {
     explicit bool_object(bool value)
@@ -27,10 +24,12 @@ struct bool_object : public object
     {
         return "bool";
     }
+
     std::string to_str() const override
     {
         return std::to_string(m_value);
     }
+
     std::string repr() const override
     {
         return std::format("<bool {}>", m_value);

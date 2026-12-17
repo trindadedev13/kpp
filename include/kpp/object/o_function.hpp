@@ -14,9 +14,6 @@
 namespace kpp::obj
 {
 
-template <>
-inline function &obj_cast<function &>(object &value);
-
 struct function_object : public object
 {
     explicit function_object(function fn)
@@ -35,10 +32,12 @@ struct function_object : public object
     {
         return m_value.get_name();
     }
+
     std::string to_str() const override
     {
         return repr();
     }
+
     std::string repr() const override
     {
         return std::format("<function {}>", m_value.get_name());

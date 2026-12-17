@@ -15,7 +15,7 @@ namespace kpp::obj
 {
 
 template <>
-inline int obj_cast<int>(object &value);
+inline int obj_cast<int>(object &);
 
 struct int_object : public object
 {
@@ -30,10 +30,12 @@ struct int_object : public object
     {
         return "int";
     }
+
     std::string to_str() const override
     {
         return std::to_string(m_value);
     }
+
     std::string repr() const override
     {
         return std::format("<int {}>", m_value);

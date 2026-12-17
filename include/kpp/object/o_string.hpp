@@ -14,7 +14,7 @@ namespace kpp::obj
 {
 
 template <>
-inline std::string obj_cast<std::string>(object &value);
+inline std::string obj_cast<std::string>(object &);
 
 struct string_object : public object
 {
@@ -29,10 +29,12 @@ struct string_object : public object
     {
         return "string";
     }
+
     std::string to_str() const override
     {
         return m_value;
     }
+
     std::string repr() const override
     {
         return std::format("<string {}>", m_value);

@@ -17,11 +17,6 @@
 namespace kpp::obj
 {
 
-std::string struct_object::get_name() const
-{
-    return get_type_c()->get_name();
-}
-
 std::string
 struct_object::to_str(std::size_t indent) const
 {
@@ -44,10 +39,6 @@ struct_object::to_str(std::size_t indent) const
 
     res += padding + "}";
     return res;
-}
-std::string struct_object::repr() const
-{
-    return std::format("<struct {}>", get_name());
 }
 
 void struct_object::define_property(std::string const &name, object_ref<object> value)

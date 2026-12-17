@@ -24,10 +24,12 @@ struct block_object : public object
     {
         return "block";
     }
+
     std::string to_str() const override
     {
         return repr();
     }
+
     std::string repr() const override
     {
         return "<block>";

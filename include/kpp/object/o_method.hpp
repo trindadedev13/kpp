@@ -13,9 +13,6 @@
 namespace kpp::obj
 {
 
-template <>
-inline method &obj_cast<method &>(object &value);
-
 struct method_object : public object
 {
     explicit method_object(method fn)
@@ -28,10 +25,12 @@ struct method_object : public object
     {
         return m_value.fn.get_name();
     }
+
     std::string to_str() const override
     {
         return repr();
     }
+
     std::string repr() const override
     {
         return std::format("<method {}>", get_name());

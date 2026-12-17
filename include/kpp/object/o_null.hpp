@@ -22,10 +22,12 @@ struct null_object : public object
     {
         return "null";
     }
+
     std::string to_str() const override
     {
         return repr();
     }
+
     std::string repr() const override
     {
         return "<null>";
