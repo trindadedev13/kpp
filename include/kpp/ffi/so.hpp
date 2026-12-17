@@ -22,7 +22,7 @@
 #include <dlfcn.h>
 #include <string>
 
-#include "error.hpp"
+#include "kpp/error.hpp"
 
 namespace kpp::ffi
 {

@@ -25,10 +25,10 @@
 #include <string>
 #include <vector>
 
-#include "error.hpp"
-#include "interpreter.hpp"
-#include "lexer.hpp"
-#include "parser.hpp"
+#include "kpp/error.hpp"
+#include "kpp/interpreter.hpp"
+#include "kpp/lexer.hpp"
+#include "kpp/parser.hpp"
 
 static int g_argc = -1;
 static char **g_argv = nullptr;

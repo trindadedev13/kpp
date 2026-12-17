@@ -27,10 +27,10 @@
 #include <utility>
 #include <vector>
 
-#include "ast.hpp"
-#include "ffi/so.hpp"
-#include "function.hpp"
-#include "object/object.hpp"
+#include "kpp/ast.hpp"
+#include "kpp/ffi/so.hpp"
+#include "kpp/function.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp
 {

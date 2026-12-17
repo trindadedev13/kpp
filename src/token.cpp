@@ -17,7 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "token.hpp"
+#include "kpp/token.hpp"
 
 #include <ostream>
 #include <string>

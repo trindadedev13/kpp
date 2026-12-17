@@ -17,7 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "interpreter.hpp"
+#include "kpp/interpreter.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -28,22 +28,22 @@
 #include <string>
 #include <vector>
 
-#include "ast.hpp"
-#include "error.hpp"
-#include "ffi/fn.hpp"
-#include "ffi/struct.hpp"
-#include "ffi/type.hpp"
-#include "function.hpp"
-#include "method.hpp"
-#include "object/o_block.hpp"
-#include "object/o_bool.hpp"
-#include "object/o_function.hpp"
-#include "object/o_int.hpp"
-#include "object/o_method.hpp"
-#include "object/o_null.hpp"
-#include "object/o_string.hpp"
-#include "object/o_struct.hpp"
-#include "object/object.hpp"
+#include "kpp/ast.hpp"
+#include "kpp/error.hpp"
+#include "kpp/ffi/fn.hpp"
+#include "kpp/ffi/struct.hpp"
+#include "kpp/ffi/type.hpp"
+#include "kpp/function.hpp"
+#include "kpp/method.hpp"
+#include "kpp/object/o_block.hpp"
+#include "kpp/object/o_bool.hpp"
+#include "kpp/object/o_function.hpp"
+#include "kpp/object/o_int.hpp"
+#include "kpp/object/o_method.hpp"
+#include "kpp/object/o_null.hpp"
+#include "kpp/object/o_string.hpp"
+#include "kpp/object/o_struct.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp
 {

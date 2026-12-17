@@ -10,15 +10,15 @@
 
 #include <ffi.h>
 
-#include "error.hpp"
-#include "ffi/struct.hpp"
-#include "ffi/type.hpp"
-#include "object/object.hpp"
-#include "object/o_bool.hpp"
-#include "object/o_int.hpp"
-#include "object/o_null.hpp"
-#include "object/o_string.hpp"
-#include "object/o_struct.hpp"
+#include "kpp/error.hpp"
+#include "kpp/ffi/struct.hpp"
+#include "kpp/ffi/type.hpp"
+#include "kpp/object/object.hpp"
+#include "kpp/object/o_bool.hpp"
+#include "kpp/object/o_int.hpp"
+#include "kpp/object/o_null.hpp"
+#include "kpp/object/o_string.hpp"
+#include "kpp/object/o_struct.hpp"
 
 namespace kpp::ffi
 {

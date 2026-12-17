@@ -8,8 +8,8 @@
 #include <memory>
 #include <string>
 
-#include "function.hpp"
-#include "object/object.hpp"
+#include "kpp/function.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp::obj
 {

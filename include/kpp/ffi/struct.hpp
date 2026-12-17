@@ -12,8 +12,8 @@
 
 #include <ffi.h>
 
-#include "error.hpp"
-#include "ffi/type.hpp"
+#include "kpp/error.hpp"
+#include "kpp/ffi/type.hpp"
 
 namespace kpp::ffi
 {

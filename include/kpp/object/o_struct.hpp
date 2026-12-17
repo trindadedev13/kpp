@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "object/object.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp::obj
 {

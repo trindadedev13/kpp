@@ -2,17 +2,17 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Aquiles Trindade
  */
-#include "object/o_struct.hpp"
+#include "kpp/object/o_struct.hpp"
 
 #include <format>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "ast.hpp"
-#include "object/o_bool.hpp"
-#include "object/o_null.hpp"
-#include "object/o_string.hpp"
+#include "kpp/ast.hpp"
+#include "kpp/object/o_bool.hpp"
+#include "kpp/object/o_null.hpp"
+#include "kpp/object/o_string.hpp"
 
 namespace kpp::obj
 {

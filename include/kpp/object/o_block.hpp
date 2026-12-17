@@ -6,8 +6,8 @@
 
 #include <string>
 
-#include "ast.hpp"
-#include "object/object.hpp"
+#include "kpp/ast.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp::obj
 {

@@ -17,7 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "parser.hpp"
+#include "kpp/parser.hpp"
 
 #include <cstddef>
 #include <cstdlib>
@@ -25,9 +25,9 @@
 #include <string>
 #include <vector>
 
-#include "ast.hpp"
-#include "error.hpp"
-#include "token.hpp"
+#include "kpp/ast.hpp"
+#include "kpp/error.hpp"
+#include "kpp/token.hpp"
 
 namespace kpp
 {

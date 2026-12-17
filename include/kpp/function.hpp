@@ -27,8 +27,8 @@
 #include <variant>
 #include <vector>
 
-#include "ffi/fn.hpp"
-#include "object/object.hpp"
+#include "kpp/ffi/fn.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp
 {

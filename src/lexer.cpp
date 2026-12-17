@@ -17,7 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "lexer.hpp"
+#include "kpp/lexer.hpp"
 
 #include <array>
 #include <cctype>
@@ -27,8 +27,8 @@
 #include <utility>
 #include <vector>
 
-#include "error.hpp"
-#include "token.hpp"
+#include "kpp/error.hpp"
+#include "kpp/token.hpp"
 
 namespace kpp
 {

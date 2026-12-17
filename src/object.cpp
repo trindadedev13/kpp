@@ -2,18 +2,18 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Aquiles Trindade
  */
-#include "object/object.hpp"
+#include "kpp/object/object.hpp"
 
 #include <memory>
 #include <print>
 #include <string>
 #include <vector>
 
-#include "ast.hpp"
-#include "function.hpp"
-#include "method.hpp"
-#include "object/o_method.hpp"
-#include "object/o_string.hpp"
+#include "kpp/ast.hpp"
+#include "kpp/function.hpp"
+#include "kpp/method.hpp"
+#include "kpp/object/o_method.hpp"
+#include "kpp/object/o_string.hpp"
 
 namespace kpp
 {

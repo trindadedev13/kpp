@@ -24,7 +24,7 @@
 #include <string_view>
 #include <vector>
 
-#include "token.hpp"
+#include "kpp/token.hpp"
 
 namespace kpp
 {

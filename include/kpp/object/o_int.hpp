@@ -7,9 +7,9 @@
 #include <format>
 #include <string>
 
-#include "error.hpp"
-#include "object/object.hpp"
-#include "object/o_bool.hpp"
+#include "kpp/error.hpp"
+#include "kpp/object/object.hpp"
+#include "kpp/object/o_bool.hpp"
 
 namespace kpp::obj
 {

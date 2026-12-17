@@ -17,14 +17,14 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "function.hpp"
+#include "kpp/function.hpp"
 
 #include <memory>
 #include <string>
 #include <vector>
 
-#include "ast.hpp"
-#include "error.hpp"
+#include "kpp/ast.hpp"
+#include "kpp/error.hpp"
 
 namespace kpp
 {

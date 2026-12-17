@@ -26,9 +26,9 @@
 #include <utility>
 #include <vector>
 
-#include "ast.hpp"
-#include "lexer.hpp"
-#include "token.hpp"
+#include "kpp/ast.hpp"
+#include "kpp/lexer.hpp"
+#include "kpp/token.hpp"
 
 namespace kpp
 {

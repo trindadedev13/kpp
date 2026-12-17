@@ -7,7 +7,7 @@
 #include <format>
 #include <string>
 
-#include "object/object.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp::obj
 {
