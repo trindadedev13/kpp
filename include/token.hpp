@@ -75,7 +75,7 @@ struct token
     {
     }
 
-    std::string get_value() const
+    std::string const &get_value() const
     {
         return m_value;
     }
@@ -85,12 +85,12 @@ struct token
         return m_kind;
     }
 
-    std::size_t get_line() const
+    std::size_t const &get_line() const
     {
         return m_line;
     }
 
-    std::size_t get_column() const
+    std::size_t const &get_column() const
     {
         return m_col;
     }
