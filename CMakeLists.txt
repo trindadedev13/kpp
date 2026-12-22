@@ -1,9 +1,12 @@
 
 cmake_minimum_required(VERSION 3.22)
-project(kpp CXX)
+project(kpp C CXX)
 
+set(CMAKE_C_STANDARD 23)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(KPP_STATIC "Build static library" ON)
@@ -21,7 +24,7 @@ set(KPP_SOURCES
     src/object.cpp
     src/parser.cpp
     src/token.cpp
-)
+    src/capi.cpp)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFI REQUIRED IMPORTED_TARGET libffi)
