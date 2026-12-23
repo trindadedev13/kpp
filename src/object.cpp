@@ -55,7 +55,7 @@ object::object(obj::object_ref<obj::type_object> type_)
 
 auto object::call_method(std::string const &name,
                          std::vector<obj::object_ref<object>> const &args,
-                         ast::expr_visitor &visitor)
+                         invoker &visitor)
     -> std::expected<obj::object_ref<object>, std::string>
 {
     obj::object_ref<object> found;
@@ -219,7 +219,7 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
         "get_type",
         make_method(
             "get_type",
-            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
             {
                 return self->get_type();
             }));
@@ -228,7 +228,7 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
         "to_str",
         make_method(
             "to_str",
-            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
             {
                 return make_object<string_object>(self->to_str());
             }));
@@ -237,7 +237,7 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
         "get_name",
         make_method(
             "get_name",
-            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
             {
                 return make_object<string_object>(self->get_name());
             }));
@@ -246,7 +246,7 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
         "repr",
         make_method(
             "repr",
-            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
             {
                 return make_object<string_object>(self->repr());
             }));
@@ -255,7 +255,7 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
         "print_methods",
         make_method(
             "print_methods",
-            [](object_ref<object> self, auto const &, ast::expr_visitor &) -> object_ref<object>
+            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
             {
                 /** `Type::print_methods()` lists Type's methods; `value.print_methods()`
                  *  lists the methods of value's type. */

@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "kpp/ffi/fn.hpp"
+#include "kpp/invoker.hpp"
 #include "kpp/object/object.hpp"
 
 namespace kpp
@@ -130,7 +131,7 @@ struct function
 
     obj::object_ref<object> operator()(obj::object_ref<object> self,
                                        std::vector<obj::object_ref<object>> const &args,
-                                       ast::expr_visitor &v) const
+                                       invoker &v) const
     {
         return as_native()->m_fn(self, args, v);
     }

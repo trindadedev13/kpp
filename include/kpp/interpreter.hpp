@@ -30,6 +30,7 @@
 #include "kpp/ast.hpp"
 #include "kpp/ffi/so.hpp"
 #include "kpp/function.hpp"
+#include "kpp/invoker.hpp"
 #include "kpp/object/object.hpp"
 
 namespace kpp
@@ -85,7 +86,9 @@ private:
     std::unordered_map<std::string, std::shared_ptr<ffi::so>> libraries;
 };
 
-struct interpreter : ast::expr_visitor
+struct interpreter final
+    : public ast::expr_visitor,
+      public invoker
 {
     interpreter(ast::program);
 
@@ -100,6 +103,10 @@ private:
 
     ast::program m_program;
     std::vector<scope> m_scopes;
+
+    // stores the evalued object
+    obj::object_ref<object> m_result;
+
     context ctx;
     so_manager soman;
 
@@ -119,31 +126,34 @@ private:
                        std::vector<obj::object_ref<object>> args) -> obj::object_ref<object>;
     auto run_block(ast::block_expr const &) -> obj::object_ref<object>;
     auto directive_text(ast::expr const &e) -> std::string;
+    auto eval(ast::expr const &expr) -> obj::object_ref<object>;
+    auto to_objects(std::vector<ast::expr_ref<ast::expr>> const &args) -> std::vector<obj::object_ref<object>>;
 
-    auto visit(ast::literal_expr<std::string> const &) -> obj::object_ref<object> override;
-    auto visit(ast::literal_expr<int> const &) -> obj::object_ref<object> override;
-    auto visit(ast::literal_expr<bool> const &) -> obj::object_ref<object> override;
+    // expr_visitor
+    void visit(ast::literal_expr<std::string> const &) override;
+    void visit(ast::literal_expr<int> const &) override;
+    void visit(ast::literal_expr<bool> const &) override;
+    void visit(ast::literal_expr<std::nullptr_t> const &) override;
+    void visit(ast::block_expr const &) override;
+    void visit(ast::function_expr const &) override;
+    void visit(ast::call_expr const &) override;
+    void visit(ast::var_decl_expr const &) override;
+    void visit(ast::return_expr const &) override;
+    void visit(ast::binary_expr const &) override;
+    void visit(ast::assignment_expr const &) override;
+    void visit(ast::identifier_expr const &) override;
+    void visit(ast::member_access_expr const &) override;
+    void visit(ast::namespace_access_expr const &) override;
+    void visit(ast::aggregate_expr const &) override;
+    void visit(ast::struct_aggregate_expr const &) override;
+    void visit(ast::conditional_expr const &) override;
+    void visit(ast::unary_expr const &) override;
 
-    auto visit(ast::literal_expr<std::nullptr_t> const &) -> obj::object_ref<object> override;
-    auto visit(ast::block_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::function_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::call_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::var_decl_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::return_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::binary_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::assignment_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::identifier_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::member_access_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::namespace_access_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::aggregate_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::struct_aggregate_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::conditional_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::unary_expr const &) -> obj::object_ref<object> override;
+    void visit(ast::extern_function_directive_expr const &) override;
+    void visit(ast::import_directive_expr const &) override;
+    void visit(ast::extern_struct_directive_expr const &) override;
 
-    auto visit(ast::extern_function_directive_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::import_directive_expr const &) -> obj::object_ref<object> override;
-    auto visit(ast::extern_struct_directive_expr const &) -> obj::object_ref<object> override;
-
+    // invoker
     auto invoke_function(function const &fn,
                          obj::object_ref<object> self,
                          std::vector<obj::object_ref<object>> args)

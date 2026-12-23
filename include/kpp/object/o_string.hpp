@@ -7,6 +7,7 @@
 #include <format>
 #include <string>
 
+#include "kpp/invoker.hpp"
 #include "kpp/object/o_int.hpp"
 #include "kpp/object/object.hpp"
 
@@ -50,7 +51,7 @@ private:
     {
         define_method("get_len",
                       make_method("get_len",
-                                  [](auto self, auto const &, ast::expr_visitor &)
+                                  [](auto self, auto const &, invoker &)
                                   {
                                       return make_object<int_object>(
                                           static_cast<int>(obj_cast<std::string>(*self).size()));
@@ -58,7 +59,7 @@ private:
 
         define_method("plus",
                       make_method("plus",
-                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  [](auto self, auto const &args, invoker &)
                                   {
                                       return make_object<string_object>(
                                           obj_cast<std::string>(*self) +

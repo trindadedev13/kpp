@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "kpp/ast.hpp"
+#include "kpp/invoker.hpp"
 #include "kpp/object/o_bool.hpp"
 #include "kpp/object/o_null.hpp"
 #include "kpp/object/o_string.hpp"
@@ -81,7 +82,7 @@ void struct_object::register_methods(void)
                   make_method("get_property",
                               [](object_ref<object> self,
                                  std::vector<object_ref<object>> const &args,
-                                 ast::expr_visitor &) -> object_ref<object>
+                                 invoker &) -> object_ref<object>
                               {
                                   auto &s = static_cast<struct_object &>(*self);
                                   auto name = obj_cast<std::string>(*args.at(0));
@@ -95,7 +96,7 @@ void struct_object::register_methods(void)
                   make_method("set_property",
                               [](object_ref<object> self,
                                  std::vector<object_ref<object>> const &args,
-                                 ast::expr_visitor &) -> object_ref<object>
+                                 invoker &) -> object_ref<object>
                               {
                                   auto &s = static_cast<struct_object &>(*self);
                                   auto name = obj_cast<std::string>(*args.at(0));
@@ -108,7 +109,7 @@ void struct_object::register_methods(void)
                   make_method("has_property",
                               [](object_ref<object> self,
                                  std::vector<object_ref<object>> const &args,
-                                 ast::expr_visitor &) -> object_ref<object>
+                                 invoker &) -> object_ref<object>
                               {
                                   auto &s = static_cast<struct_object &>(*self);
                                   auto name = obj_cast<std::string>(*args.at(0));
@@ -120,7 +121,7 @@ void struct_object::register_methods(void)
                   make_method("list_properties",
                               [](object_ref<object> self,
                                  std::vector<object_ref<object>> const &,
-                                 ast::expr_visitor &) -> object_ref<object>
+                                 invoker &) -> object_ref<object>
                               {
                                   auto &s = static_cast<struct_object &>(*self);
                                   std::string res;

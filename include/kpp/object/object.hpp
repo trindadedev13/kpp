@@ -15,13 +15,10 @@
 namespace kpp
 {
 
-namespace ast
-{
-struct block_expr;
-struct expr_visitor;
-} // namespace ast
-
 struct object;
+
+// invoker depends on object, so we forward declares it
+struct invoker;
 
 namespace obj
 {
@@ -44,7 +41,7 @@ object_ref<T> make_object(Args &&...args)
 using native_method_fn =
     std::function<object_ref<object>(object_ref<object> self,
                                      std::vector<object_ref<object>> const &args,
-                                     ast::expr_visitor &visitor)>;
+                                     invoker &visitor)>;
 
 auto make_method(std::string const &name, native_method_fn fn) -> object_ref<object>;
 auto make_method(object_ref<object> self, std::string const &name, native_method_fn fn)
@@ -73,7 +70,7 @@ struct object : public std::enable_shared_from_this<object>
 
     virtual auto call_method(std::string const &name,
                              std::vector<obj::object_ref<object>> const &args,
-                             ast::expr_visitor &visitor)
+                             invoker &inv)
         -> std::expected<obj::object_ref<object>, std::string>;
     virtual auto get_method(std::string const &name)
         -> std::expected<obj::object_ref<object>, std::string>;

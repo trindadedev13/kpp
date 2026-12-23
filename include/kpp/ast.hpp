@@ -29,8 +29,6 @@
 #include <utility>
 #include <vector>
 
-#include "kpp/object/object.hpp"
-
 namespace kpp
 {
 
@@ -66,39 +64,35 @@ struct extern_struct_directive_expr;
 struct expr_visitor
 {
     /** literals */
-    virtual obj::object_ref<object> visit(literal_expr<std::string> const &) = 0;
-    virtual obj::object_ref<object> visit(literal_expr<int> const &) = 0;
-    virtual obj::object_ref<object> visit(literal_expr<bool> const &) = 0;
-    virtual obj::object_ref<object> visit(literal_expr<std::nullptr_t> const &) = 0;
+    virtual void visit(literal_expr<std::string> const &) = 0;
+    virtual void visit(literal_expr<int> const &) = 0;
+    virtual void visit(literal_expr<bool> const &) = 0;
+    virtual void visit(literal_expr<std::nullptr_t> const &) = 0;
 
-    virtual obj::object_ref<object> visit(block_expr const &) = 0;
-    virtual obj::object_ref<object> visit(function_expr const &) = 0;
-    virtual obj::object_ref<object> visit(call_expr const &) = 0;
-    virtual obj::object_ref<object> visit(var_decl_expr const &) = 0;
-    virtual obj::object_ref<object> visit(return_expr const &) = 0;
-    virtual obj::object_ref<object> visit(binary_expr const &) = 0;
-    virtual obj::object_ref<object> visit(assignment_expr const &) = 0;
-    virtual obj::object_ref<object> visit(identifier_expr const &) = 0;
-    virtual obj::object_ref<object> visit(member_access_expr const &) = 0;
-    virtual obj::object_ref<object> visit(namespace_access_expr const &) = 0;
-    virtual obj::object_ref<object> visit(aggregate_expr const &) = 0;
-    virtual obj::object_ref<object> visit(struct_aggregate_expr const &) = 0;
-    virtual obj::object_ref<object> visit(conditional_expr const &) = 0;
-    virtual obj::object_ref<object> visit(unary_expr const &) = 0;
+    virtual void visit(block_expr const &) = 0;
+    virtual void visit(function_expr const &) = 0;
+    virtual void visit(call_expr const &) = 0;
+    virtual void visit(var_decl_expr const &) = 0;
+    virtual void visit(return_expr const &) = 0;
+    virtual void visit(binary_expr const &) = 0;
+    virtual void visit(assignment_expr const &) = 0;
+    virtual void visit(identifier_expr const &) = 0;
+    virtual void visit(member_access_expr const &) = 0;
+    virtual void visit(namespace_access_expr const &) = 0;
+    virtual void visit(aggregate_expr const &) = 0;
+    virtual void visit(struct_aggregate_expr const &) = 0;
+    virtual void visit(conditional_expr const &) = 0;
+    virtual void visit(unary_expr const &) = 0;
 
-    virtual obj::object_ref<object> visit(extern_function_directive_expr const &) = 0;
-    virtual obj::object_ref<object> visit(import_directive_expr const &) = 0;
-    virtual obj::object_ref<object> visit(extern_struct_directive_expr const &) = 0;
-
-    virtual obj::object_ref<object> invoke_function(function const &fn,
-                                                    obj::object_ref<object> self,
-                                                    std::vector<obj::object_ref<object>> args) = 0;
+    virtual void visit(extern_function_directive_expr const &) = 0;
+    virtual void visit(import_directive_expr const &) = 0;
+    virtual void visit(extern_struct_directive_expr const &) = 0;
 };
 
 struct expr
 {
     virtual ~expr() = default;
-    virtual obj::object_ref<object> accept(expr_visitor &) const = 0;
+    virtual void accept(expr_visitor &) const = 0;
     virtual void print_tree(std::string &, const std::string &, bool) const = 0;
 };
 
@@ -134,7 +128,7 @@ struct literal_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -196,7 +190,7 @@ struct block_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -236,7 +230,7 @@ struct function_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -274,7 +268,7 @@ struct call_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -310,7 +304,7 @@ struct var_decl_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -338,7 +332,7 @@ struct return_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -387,7 +381,7 @@ struct binary_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -420,7 +414,7 @@ struct assignment_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -449,7 +443,7 @@ struct identifier_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -485,7 +479,7 @@ struct member_access_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -526,7 +520,7 @@ struct namespace_access_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -572,7 +566,7 @@ struct aggregate_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -589,7 +583,7 @@ struct struct_aggregate_expr : aggregate_expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -633,7 +627,7 @@ struct conditional_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -671,7 +665,7 @@ struct unary_expr : expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -729,7 +723,7 @@ struct extern_function_directive_expr : directive_expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -773,7 +767,7 @@ struct import_directive_expr : directive_expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }
@@ -821,7 +815,7 @@ struct extern_struct_directive_expr : directive_expr
     {
     }
 
-    obj::object_ref<object> accept(expr_visitor &visitor) const override
+    void accept(expr_visitor &visitor) const override
     {
         return visitor.visit(*this);
     }

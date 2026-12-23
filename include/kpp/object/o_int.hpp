@@ -8,6 +8,7 @@
 #include <string>
 
 #include "kpp/error.hpp"
+#include "kpp/invoker.hpp"
 #include "kpp/object/object.hpp"
 #include "kpp/object/o_bool.hpp"
 
@@ -51,7 +52,7 @@ private:
     {
         define_method("plus",
                       make_method("plus",
-                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  [](auto self, auto const &args, invoker &)
                                   {
                                       return make_object<int_object>(obj_cast<int>(*self) +
                                                                      obj_cast<int>(*args.at(0)));
@@ -59,7 +60,7 @@ private:
 
         define_method("minus",
                       make_method("minus",
-                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  [](auto self, auto const &args, invoker &)
                                   {
                                       return make_object<int_object>(obj_cast<int>(*self) -
                                                                      obj_cast<int>(*args.at(0)));
@@ -67,7 +68,7 @@ private:
 
         define_method("times",
                       make_method("times",
-                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  [](auto self, auto const &args, invoker &)
                                   {
                                       return make_object<int_object>(obj_cast<int>(*self) *
                                                                      obj_cast<int>(*args.at(0)));
@@ -75,7 +76,7 @@ private:
 
         define_method("div",
                       make_method("div",
-                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  [](auto self, auto const &args, invoker &)
                                   {
                                       return make_object<int_object>(obj_cast<int>(*self) /
                                                                      obj_cast<int>(*args.at(0)));
@@ -83,7 +84,7 @@ private:
 
         define_method("mod",
                       make_method("mod",
-                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  [](auto self, auto const &args, invoker &)
                                   {
                                       auto rhs = obj_cast<int>(*args.at(0));
                                       if (rhs == 0)
@@ -93,7 +94,7 @@ private:
 
         define_method("equals",
                       make_method("equals",
-                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  [](auto self, auto const &args, invoker &)
                                   {
                                       /** 5 == "5" is just false, not an error */
                                       auto other = std::dynamic_pointer_cast<int_object>(args.at(0));
@@ -103,7 +104,7 @@ private:
 
         define_method("less_than",
                       make_method("less_than",
-                                  [](auto self, auto const &args, ast::expr_visitor &)
+                                  [](auto self, auto const &args, invoker &)
                                   {
                                       return make_object<bool_object>(obj_cast<int>(*self) <
                                                                       obj_cast<int>(*args.at(0)));
