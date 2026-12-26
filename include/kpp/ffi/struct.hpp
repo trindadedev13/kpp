@@ -103,6 +103,16 @@ inline std::optional<type_ref> resolve_type(std::string_view name)
         return type_ref{*c, nullptr};
 
     auto &registry = struct_registry();
+
+    /** "Color*": pointer to an extern struct */
+    if (name.ends_with('*'))
+    {
+        auto it = registry.find(std::string{name.substr(0, name.size() - 1)});
+        if (it == registry.end())
+            return std::nullopt;
+        return type_ref{c_type::pointer, it->second};
+    }
+
     if (auto it = registry.find(std::string{name}); it != registry.end())
         return type_ref{c_type::struct_, it->second};
 

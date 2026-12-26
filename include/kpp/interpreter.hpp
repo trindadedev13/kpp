@@ -86,13 +86,13 @@ private:
     std::unordered_map<std::string, std::shared_ptr<ffi::so>> libraries;
 };
 
-struct interpreter final
-    : public ast::expr_visitor,
-      public invoker
+struct interpreter final : public ast::expr_visitor, public invoker
 {
-    interpreter(ast::program);
+    // executes the entire ast
+    auto eval(ast::program) -> obj::object_ref<object>;
 
-    obj::object_ref<object> run(void);
+    // executes only one expression
+    auto eval(ast::expr const &expr) -> obj::object_ref<object>;
 
 private:
     enum class context
@@ -126,8 +126,8 @@ private:
                        std::vector<obj::object_ref<object>> args) -> obj::object_ref<object>;
     auto run_block(ast::block_expr const &) -> obj::object_ref<object>;
     auto directive_text(ast::expr const &e) -> std::string;
-    auto eval(ast::expr const &expr) -> obj::object_ref<object>;
-    auto to_objects(std::vector<ast::expr_ref<ast::expr>> const &args) -> std::vector<obj::object_ref<object>>;
+    auto to_objects(std::vector<ast::expr_ref<ast::expr>> const &args)
+        -> std::vector<obj::object_ref<object>>;
 
     // expr_visitor
     void visit(ast::literal_expr<std::string> const &) override;

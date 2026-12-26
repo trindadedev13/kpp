@@ -55,8 +55,7 @@ object::object(obj::object_ref<obj::type_object> type_)
 
 auto object::call_method(std::string const &name,
                          std::vector<obj::object_ref<object>> const &args,
-                         invoker &visitor)
-    -> std::expected<obj::object_ref<object>, std::string>
+                         invoker &visitor) -> std::expected<obj::object_ref<object>, std::string>
 {
     obj::object_ref<object> found;
     if (auto it = methods.find(name); it != methods.end())
@@ -217,57 +216,52 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
 {
     to->define_method(
         "get_type",
-        make_method(
-            "get_type",
-            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
-            {
-                return self->get_type();
-            }));
+        make_method("get_type",
+                    [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
+                    {
+                        return self->get_type();
+                    }));
 
     to->define_method(
         "to_str",
-        make_method(
-            "to_str",
-            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
-            {
-                return make_object<string_object>(self->to_str());
-            }));
+        make_method("to_str",
+                    [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
+                    {
+                        return make_object<string_object>(self->to_str());
+                    }));
 
     to->define_method(
         "get_name",
-        make_method(
-            "get_name",
-            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
-            {
-                return make_object<string_object>(self->get_name());
-            }));
+        make_method("get_name",
+                    [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
+                    {
+                        return make_object<string_object>(self->get_name());
+                    }));
 
     to->define_method(
         "repr",
-        make_method(
-            "repr",
-            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
-            {
-                return make_object<string_object>(self->repr());
-            }));
+        make_method("repr",
+                    [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
+                    {
+                        return make_object<string_object>(self->repr());
+                    }));
 
     to->define_method(
         "print_methods",
-        make_method(
-            "print_methods",
-            [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
-            {
-                /** `Type::print_methods()` lists Type's methods; `value.print_methods()`
-                 *  lists the methods of value's type. */
-                auto ty = std::dynamic_pointer_cast<type_object>(self);
-                if (!ty)
-                    ty = self->get_type();
-                auto ms = ty->list_methods();
-                std::println("{} methods: ", ty->get_name());
-                for (auto const &m : ms)
-                    std::println("  {}", m);
-                return make_object<string_object>(join(ms, ", "));
-            }));
+        make_method("print_methods",
+                    [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
+                    {
+                        /** `Type::print_methods()` lists Type's methods; `value.print_methods()`
+                         *  lists the methods of value's type. */
+                        auto ty = std::dynamic_pointer_cast<type_object>(self);
+                        if (!ty)
+                            ty = self->get_type();
+                        auto ms = ty->list_methods();
+                        std::println("{} methods: ", ty->get_name());
+                        for (auto const &m : ms)
+                            std::println("  {}", m);
+                        return make_object<string_object>(join(ms, ", "));
+                    }));
 }
 
 obj::_types obj::deftypes = _types::create();
@@ -298,6 +292,7 @@ obj::_types obj::_types::create()
 
     ts.builtin_types["null"] = _cr("null", meta_base, meta_base);
     ts.builtin_types["int"] = _cr("int", meta_base, meta_base);
+    ts.builtin_types["long"] = _cr("long", meta_base, meta_base);
     ts.builtin_types["bool"] = _cr("bool", meta_base, meta_base);
     ts.builtin_types["string"] = _cr("string", meta_base, meta_base);
     ts.builtin_types["block"] = _cr("block", meta_base, meta_base);

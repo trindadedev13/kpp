@@ -21,19 +21,68 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <iterator>
 #include <print>
 #include <string>
 #include <vector>
 
+#include "kpp/ast.hpp"
 #include "kpp/error.hpp"
 #include "kpp/interpreter.hpp"
 #include "kpp/lexer.hpp"
 #include "kpp/parser.hpp"
 
-static int g_argc = -1;
-static char **g_argv = nullptr;
+#define PRAGMA(x) _Pragma(#x)
+#define _BuiltinAPI                                                                                \
+    PRAGMA(GCC warning "Built-ins is a temporary fix cause import aren't implemented, so they "    \
+                       "MUST be removed soon.")
 
 static bool g_dump = false;
+
+_BuiltinAPI static const char g_builtins[] = {
+#embed "../builtin/pointer.kpp"
+    , 0x00};
+
+_BuiltinAPI static kpp::ast::program parse_builtin_program(void)
+{
+    kpp::file_data fd{
+        "__builtin",
+        g_builtins,
+    };
+
+    kpp::lexer l;
+    l.tokenize(&fd);
+
+    kpp::parser p;
+    return p.parse(fd);
+}
+
+static kpp::ast::program parse_user_program(std::filesystem::path &file_dir,
+                                            std::string const &file_content)
+{
+    kpp::file_data fd{file_dir, file_content};
+
+    kpp::lexer l;
+    l.tokenize(&fd);
+
+    kpp::parser p{};
+    return p.parse(fd);
+}
+
+template <typename... Programs>
+static kpp::ast::program merge_programs(kpp::ast::program &first, Programs &...programs)
+{
+    std::vector<kpp::ast::expr_ref<kpp::ast::expr>> res;
+    auto append = [&](kpp::ast::program &prog)
+    {
+        res.insert(res.end(),
+                   std::make_move_iterator(prog.body.begin()),
+                   std::make_move_iterator(prog.body.end()));
+    };
+    append(first);
+    (append(programs), ...);
+    return {std::move(res)};
+}
 
 static void compile(std::string const &name)
 {
@@ -51,18 +100,16 @@ static void compile(std::string const &name)
     while (std::getline(ifs, line))
         file_content.append(line + '\n');
 
-    kpp::file_info fi{filedir, file_content};
-    kpp::lexer l{fi};
-    fi = l.tokenize();
+    _BuiltinAPI auto builtin_program = parse_builtin_program();
 
-    kpp::parser p{fi};
-    auto program = p.parse();
+    auto user_program = parse_user_program(filedir, file_content);
+    auto program = merge_programs(builtin_program, user_program);
 
     if (g_dump)
     {
-        std::println("tokens: ");
-        for (auto &token : fi.tokens)
-            std::println("{}", token);
+        // std::println("tokens: ");
+        // for (auto &token : fd.tokens)
+        //     std::println("{}", token);
 
         std::println("expressions: ");
         for (auto &expr : program.body)
@@ -71,8 +118,8 @@ static void compile(std::string const &name)
         std::exit(0);
     }
 
-    kpp::interpreter i{std::move(program)};
-    auto ret = i.run();
+    kpp::interpreter i{};
+    auto ret = i.eval(std::move(program));
     (void)ret;
 }
 
@@ -80,9 +127,6 @@ int main(int argc, char **argv)
 {
     if (argc <= 1)
         panic("you must provide at least one argument");
-
-    ::g_argc = argc;
-    ::g_argv = argv;
 
     std::vector<std::string> files;
 

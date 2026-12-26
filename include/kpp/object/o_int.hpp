@@ -9,8 +9,8 @@
 
 #include "kpp/error.hpp"
 #include "kpp/invoker.hpp"
-#include "kpp/object/object.hpp"
 #include "kpp/object/o_bool.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp::obj
 {
@@ -97,7 +97,8 @@ private:
                                   [](auto self, auto const &args, invoker &)
                                   {
                                       /** 5 == "5" is just false, not an error */
-                                      auto other = std::dynamic_pointer_cast<int_object>(args.at(0));
+                                      auto other =
+                                          std::dynamic_pointer_cast<int_object>(args.at(0));
                                       return make_object<bool_object>(
                                           other && obj_cast<int>(*self) == obj_cast<int>(*other));
                                   }));

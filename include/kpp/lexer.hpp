@@ -29,20 +29,24 @@
 namespace kpp
 {
 
-struct file_info
+struct file_data
 {
     std::string filename;
     std::string content;
     std::vector<token> tokens;
 
-    file_info(std::string filename_, std::string content_, std::vector<token> tokens_)
+    file_data(void)
+    {
+    }
+
+    file_data(std::string filename_, std::string content_, std::vector<token> tokens_)
         : filename{std::move(filename_)},
           content{std::move(content_)},
           tokens{std::move(tokens_)}
     {
     }
 
-    file_info(std::string filename_, std::string content_)
+    file_data(std::string filename_, std::string content_)
         : filename{std::move(filename_)},
           content{std::move(content_)},
           tokens{}
@@ -52,18 +56,12 @@ struct file_info
 
 struct lexer
 {
-    lexer(file_info &fi)
-        : m_fi{fi},
-          m_pos{0},
-          m_line{1},
-          m_col{1}
-    {
-    }
-
-    file_info &tokenize();
+    // transforms source into tokens
+    // the tokens are stored in fd->tokens
+    void tokenize(file_data *);
 
 private:
-    file_info &m_fi;
+    file_data *m_fd;
     std::size_t m_pos;
     std::size_t m_line;
     std::size_t m_col;

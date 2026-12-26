@@ -57,6 +57,7 @@ struct token
         greater_equal,
         bang,
         percent,
+        ampersand,
         string_lit,
         number_lit,
         bool_lit,
@@ -107,6 +108,11 @@ struct token
                (get_kind() == kind::close_brace);
     }
 
+    bool is_unary(void) const
+    {
+        return (get_kind() == kind::ampersand) || (get_kind() == kind::bang);
+    }
+
     static constexpr auto symbols = []
     {
         std::array<std::optional<token::kind>, 256> arr{};
@@ -126,6 +132,7 @@ struct token
         arr['<'] = token::kind::less_than;
         arr['>'] = token::kind::greater_than;
         arr['!'] = token::kind::bang;
+        arr['&'] = token::kind::ampersand;
         return arr;
     }();
 

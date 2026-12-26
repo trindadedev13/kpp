@@ -11,14 +11,15 @@
 #include <ffi.h>
 
 #include "kpp/error.hpp"
+#include "kpp/ffi/scalar.hpp"
 #include "kpp/ffi/struct.hpp"
 #include "kpp/ffi/type.hpp"
-#include "kpp/object/object.hpp"
 #include "kpp/object/o_bool.hpp"
 #include "kpp/object/o_int.hpp"
 #include "kpp/object/o_null.hpp"
 #include "kpp/object/o_string.hpp"
 #include "kpp/object/o_struct.hpp"
+#include "kpp/object/object.hpp"
 
 namespace kpp::ffi
 {
@@ -72,97 +73,40 @@ struct fn
     }
 
 private:
-    template <typename T>
-    static void put(void *dst, auto value)
+    /** takes a kpp `pointer` and returns the buffer of the struct it targets */
+    static void *struct_address(struct_layout const &layout, obj::object_ref<object> const &v)
     {
-        T v = static_cast<T>(value);
-        std::memcpy(dst, &v, sizeof v);
-    }
+        if (v->get_type() == obj::get_null_type())
+            return nullptr;
 
-    template <typename T>
-    static T get(void const *src)
-    {
-        T v;
-        std::memcpy(&v, src, sizeof v);
-        return v;
-    }
+        auto target = v->get_property("target");
+        if (!target)
+            panic("expected a pointer to {}, use &", layout.name);
 
-    static std::size_t slot_size(type_ref const &t)
-    {
-        return std::max(t.size(), sizeof(ffi_arg));
-    }
+        auto s = std::dynamic_pointer_cast<obj::struct_object>(*target);
+        if (!s || s->layout().get() != &layout)
+            panic("expected a pointer to {}", layout.name);
 
-    void write_scalar(void *dst, c_type type, obj::object_ref<object> const &v)
-    {
-        auto as_int = [&] { return obj::obj_cast<int>(*v); };
-
-        switch (type)
-        {
-        case c_type::int8_t:
-        case c_type::schar:
-            put<int8_t>(dst, as_int());
-            break;
-        case c_type::int16_t:
-        case c_type::sshort:
-            put<int16_t>(dst, as_int());
-            break;
-        case c_type::int32_t:
-        case c_type::sint:
-            put<int32_t>(dst, as_int());
-            break;
-        case c_type::int64_t:
-            put<int64_t>(dst, as_int());
-            break;
-        case c_type::slong:
-            put<long>(dst, as_int());
-            break;
-
-        case c_type::uint8_t:
-        case c_type::uchar:
-            put<uint8_t>(dst, as_int());
-            break;
-        case c_type::uint16_t:
-        case c_type::ushort:
-            put<uint16_t>(dst, as_int());
-            break;
-        case c_type::uint32_t:
-        case c_type::uint:
-            put<uint32_t>(dst, as_int());
-            break;
-        case c_type::uint64_t:
-            put<uint64_t>(dst, as_int());
-            break;
-        case c_type::ulong:
-            put<unsigned long>(dst, as_int());
-            break;
-
-        case c_type::bool_:
-            put<uint8_t>(dst, obj::is_true(v));
-            break;
-
-        case c_type::pointer:
-        {
-            char *ptr = nullptr;
-            if (v->get_type() != obj::get_null_type())
-            {
-                m_strings.emplace_back(obj::obj_cast<std::string>(*v));
-                ptr = m_strings.back().data();
-            }
-            put<char *>(dst, ptr);
-            break;
-        }
-
-        case c_type::void_:
-        case c_type::struct_:
-            panic("unsupported ffi value type {}", to_string(type));
-        }
+        return s->data();
     }
 
     void write(void *dst, type_ref const &t, obj::object_ref<object> const &v)
     {
+        if (t.kind == c_type::pointer && t.layout)
+        {
+            put<void *>(dst, struct_address(*t.layout, v));
+            return;
+        }
+
         if (t.kind != c_type::struct_)
         {
-            write_scalar(dst, t.kind, v);
+            write_scalar(dst, t.kind, v, m_strings);
+            return;
+        }
+
+        if (auto s = std::dynamic_pointer_cast<obj::struct_object>(v); s && s->layout() == t.layout)
+        {
+            std::memcpy(dst, s->data(), t.layout->size);
             return;
         }
 
@@ -173,61 +117,8 @@ private:
             if (!prop)
                 panic("missing field {} for struct {}", f.name, t.layout->name);
 
-            write_scalar(base + f.offset, f.type, *prop);
+            write_scalar(base + f.offset, f.type, *prop, m_strings);
         }
-    }
-
-    static obj::object_ref<object> read_scalar(void const *src, c_type type)
-    {
-        auto as_int = [](auto v) { return obj::make_object<obj::int_object>(static_cast<int>(v)); };
-
-        switch (type)
-        {
-        case c_type::int8_t:
-        case c_type::schar:
-            return as_int(get<int8_t>(src));
-        case c_type::int16_t:
-        case c_type::sshort:
-            return as_int(get<int16_t>(src));
-        case c_type::int32_t:
-        case c_type::sint:
-            return as_int(get<int32_t>(src));
-        case c_type::int64_t:
-            return as_int(get<int64_t>(src));
-        case c_type::slong:
-            return as_int(get<long>(src));
-
-        case c_type::uint8_t:
-        case c_type::uchar:
-            return as_int(get<uint8_t>(src));
-        case c_type::uint16_t:
-        case c_type::ushort:
-            return as_int(get<uint16_t>(src));
-        case c_type::uint32_t:
-        case c_type::uint:
-            return as_int(get<uint32_t>(src));
-        case c_type::uint64_t:
-            return as_int(get<uint64_t>(src));
-        case c_type::ulong:
-            return as_int(get<unsigned long>(src));
-
-        case c_type::bool_:
-            return obj::make_object<obj::bool_object>(get<uint8_t>(src) != 0);
-
-        case c_type::pointer:
-        {
-            auto *ptr = get<char *>(src);
-            if (!ptr)
-                return obj::make_object<obj::null_object>();
-            return obj::make_object<obj::string_object>(ptr);
-        }
-
-        case c_type::void_:
-        case c_type::struct_:
-            break;
-        }
-
-        panic("unsupported ffi value type {}", to_string(type));
     }
 
     static obj::object_ref<object> read(void const *src, type_ref const &t)
@@ -240,9 +131,8 @@ private:
 
         auto type = obj::deftypes.user_types.at(t.layout->name);
         auto ins = obj::make_object<obj::struct_object>(type);
-        auto const *base = static_cast<std::byte const *>(src);
-        for (auto const &f : t.layout->fields)
-            ins->define_property(f.name, read_scalar(base + f.offset, f.type));
+        ins->bind_layout(t.layout);
+        std::memcpy(ins->data(), src, t.layout->size);
 
         return ins;
     }

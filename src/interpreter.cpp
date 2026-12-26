@@ -24,7 +24,6 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
-#include <print>
 #include <string>
 #include <vector>
 
@@ -39,6 +38,7 @@
 #include "kpp/object/o_bool.hpp"
 #include "kpp/object/o_function.hpp"
 #include "kpp/object/o_int.hpp"
+#include "kpp/object/o_long.hpp"
 #include "kpp/object/o_method.hpp"
 #include "kpp/object/o_null.hpp"
 #include "kpp/object/o_string.hpp"
@@ -68,20 +68,11 @@ static std::string get_lib_full(std::string const &name)
     return prefix + name + sufix;
 }
 
-interpreter::interpreter(ast::program program_)
-    : m_program{std::move(program_)}
+auto interpreter::eval(ast::program _program) -> obj::object_ref<object>
 {
+    m_program = std::move(_program);
     m_scopes.emplace_back();
-}
 
-auto interpreter::eval(ast::expr const &expr) -> obj::object_ref<object>
-{
-    expr.accept(*this);
-    return std::move(m_result);
-}
-
-auto interpreter::run(void) -> obj::object_ref<object>
-{
     auto &body = m_program.body;
     if (body.empty())
         return obj::make_object<obj::null_object>();
@@ -91,6 +82,12 @@ auto interpreter::run(void) -> obj::object_ref<object>
         last = eval(*expr);
 
     return last;
+}
+
+auto interpreter::eval(ast::expr const &expr) -> obj::object_ref<object>
+{
+    expr.accept(*this);
+    return std::move(m_result);
 }
 
 std::expected<obj::object_ref<object>, std::string> interpreter::lookup(std::string const &name)
@@ -144,7 +141,8 @@ void interpreter::visit(ast::function_expr const &expr)
     m_result = obj;
 }
 
-auto interpreter::to_objects(std::vector<ast::expr_ref<ast::expr>> const &args) -> std::vector<obj::object_ref<object>>
+auto interpreter::to_objects(std::vector<ast::expr_ref<ast::expr>> const &args)
+    -> std::vector<obj::object_ref<object>>
 {
     std::vector<obj::object_ref<object>> vs;
     for (auto &expr : args)
@@ -469,16 +467,16 @@ void interpreter::visit(ast::namespace_access_expr const &expr)
         // like:: car::get_engine(carInstance)
         // carInstance is an instance of car, so we "send" the instance
         // as self instead of the type.
-        m_result = obj::make_method(expr.name,
-                                   [this, type, mtd](obj::object_ref<object>,
-                                                     std::vector<obj::object_ref<object>> const &args,
-                                                     invoker &)
-                                   {
-                                       if (!args.empty() && args[0]->get_type() == type)
-                                           return call_function(
-                                               mtd.fn, args[0], {args.begin() + 1, args.end()});
-                                       return call_function(mtd.fn, type, args);
-                                   });
+        m_result = obj::make_method(
+            expr.name,
+            [this, type, mtd](obj::object_ref<object>,
+                              std::vector<obj::object_ref<object>> const &args,
+                              invoker &)
+            {
+                if (!args.empty() && args[0]->get_type() == type)
+                    return call_function(mtd.fn, args[0], {args.begin() + 1, args.end()});
+                return call_function(mtd.fn, type, args);
+            });
         return;
     }
 
@@ -561,6 +559,8 @@ void interpreter::visit(ast::extern_function_directive_expr const &expr)
     };
 
     auto ret_t = resolve(ret);
+    if (ret_t.kind == ffi::c_type::pointer && ret_t.layout)
+        panic("returning {} is not supported yet", ret);
     std::vector<ffi::type_ref> pts;
     for (auto &p : expr.params_types)
         pts.push_back(resolve(eval(*p)->to_str()));
@@ -640,6 +640,7 @@ void interpreter::visit(ast::extern_struct_directive_expr const &expr)
                                        args.size());
 
                              auto ins = obj::make_object<obj::struct_object>(struct_type);
+                             ins->bind_layout(layout);
                              for (std::size_t i = 0; i < args.size(); ++i)
                                  ins->define_property(layout->fields[i].name, args[i]);
                              return ins;
@@ -692,6 +693,25 @@ void interpreter::visit(ast::unary_expr const &expr)
     case ast::unary_expr::op_kind::logical_not:
         m_result = obj::make_object<obj::bool_object>(!obj::is_true(v));
         return;
+    case ast::unary_expr::op_kind::address_accessor:
+    {
+        auto target = std::dynamic_pointer_cast<obj::struct_object>(v);
+        if (!target || !target->layout())
+            panic("& only works on extern structs");
+
+        auto pointer_ty = obj::get_type("pointer");
+        if (!pointer_ty)
+            panic("no struct pointer defined: {}", pointer_ty.error());
+
+        auto addr = static_cast<long>(reinterpret_cast<std::intptr_t>(target->data()));
+        auto res = pointer_ty.value()->call_method(
+            "new", {obj::make_object<obj::long_object>(addr), v}, *this);
+        if (!res)
+            panic("failed to create pointer: {}", res.error());
+
+        m_result = res.value();
+        return;
+    }
     }
     todo();
 }

@@ -38,10 +38,8 @@ object_ref<T> make_object(Args &&...args)
     return std::make_shared<T>(std::forward<Args>(args)...);
 }
 
-using native_method_fn =
-    std::function<object_ref<object>(object_ref<object> self,
-                                     std::vector<object_ref<object>> const &args,
-                                     invoker &visitor)>;
+using native_method_fn = std::function<object_ref<object>(
+    object_ref<object> self, std::vector<object_ref<object>> const &args, invoker &visitor)>;
 
 auto make_method(std::string const &name, native_method_fn fn) -> object_ref<object>;
 auto make_method(object_ref<object> self, std::string const &name, native_method_fn fn)
@@ -70,8 +68,7 @@ struct object : public std::enable_shared_from_this<object>
 
     virtual auto call_method(std::string const &name,
                              std::vector<obj::object_ref<object>> const &args,
-                             invoker &inv)
-        -> std::expected<obj::object_ref<object>, std::string>;
+                             invoker &inv) -> std::expected<obj::object_ref<object>, std::string>;
     virtual auto get_method(std::string const &name)
         -> std::expected<obj::object_ref<object>, std::string>;
     virtual void define_method(std::string const &name, obj::object_ref<object> m);
@@ -172,34 +169,47 @@ static inline object_ref<type_object> get_type_type()
 {
     return get_builtin_type("type").value_or(nullptr);
 }
+
 static inline object_ref<type_object> get_null_type()
 {
     return get_builtin_type("null").value_or(nullptr);
 }
+
 static inline object_ref<type_object> get_int_type()
 {
     return get_builtin_type("int").value_or(nullptr);
 }
+
+static inline object_ref<type_object> get_long_type()
+{
+    return get_builtin_type("long").value_or(nullptr);
+}
+
 static inline object_ref<type_object> get_bool_type()
 {
     return get_builtin_type("bool").value_or(nullptr);
 }
+
 static inline object_ref<type_object> get_string_type()
 {
     return get_builtin_type("string").value_or(nullptr);
 }
+
 static inline object_ref<type_object> get_block_type()
 {
     return get_builtin_type("block").value_or(nullptr);
 }
+
 static inline object_ref<type_object> get_function_type()
 {
     return get_builtin_type("function").value_or(nullptr);
 }
+
 static inline object_ref<type_object> get_method_type()
 {
     return get_builtin_type("method").value_or(nullptr);
 }
+
 static inline object_ref<type_object> get_struct_type()
 {
     return get_builtin_type("struct").value_or(nullptr);

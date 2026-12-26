@@ -35,13 +35,7 @@ namespace kpp
 
 struct parser
 {
-    parser(const file_info &fi)
-        : m_fi{fi},
-          m_pos{0}
-    {
-    }
-
-    ast::program parse();
+    ast::program parse(const file_data &fi);
 
 private:
     ast::expr_ref<ast::expr> parse_expr(void);
@@ -86,15 +80,15 @@ private:
     inline const token *current(std::size_t offset = 0) const
     {
         std::size_t pos = m_pos + offset;
-        if (pos >= m_fi.tokens.size())
+        if (pos >= m_fd.tokens.size())
             return nullptr;
-        return &m_fi.tokens.at(pos);
+        return &m_fd.tokens.at(pos);
     }
 
     inline const token *previous(void) const
     {
         if (m_pos > 0)
-            return &m_fi.tokens.at(m_pos - 1);
+            return &m_fd.tokens.at(m_pos - 1);
         return nullptr;
     }
 
@@ -108,7 +102,7 @@ private:
     [[noreturn]] void error(const token &tk, std::format_string<Args...> fmt, Args &&...args)
     {
         std::cerr << std::format("error[{}:{}:{}]: {}",
-                                 m_fi.filename,
+                                 m_fd.filename,
                                  tk.get_line(),
                                  tk.get_column(),
                                  std::format(fmt, std::forward<Args>(args)...))
@@ -117,7 +111,7 @@ private:
     }
 
 private:
-    file_info m_fi;
+    file_data m_fd;
     std::size_t m_pos;
 };
 

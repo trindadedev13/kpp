@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,12 +33,25 @@
 namespace kpp
 {
 
+static std::optional<ast::unary_expr::op_kind> to_unary_opkind(token::kind k)
+{
+    switch (k)
+    {
+    case token::kind::ampersand:
+        return ast::unary_expr::op_kind::address_accessor;
+    case token::kind::bang:
+        return ast::unary_expr::op_kind::logical_not;
+    default:
+    }
+    return {};
+}
+
 const token *parser::advance()
 {
-    if (m_pos >= m_fi.tokens.size())
+    if (m_pos >= m_fd.tokens.size())
         return nullptr;
 
-    return &m_fi.tokens.at(m_pos++);
+    return &m_fd.tokens.at(m_pos++);
 }
 
 const token *parser::consume(token::kind kind)
@@ -54,10 +68,13 @@ const token *parser::consume(token::kind kind)
     return c;
 }
 
-ast::program parser::parse()
+ast::program parser::parse(const file_data &fi)
 {
+    m_fd = fi;
+    m_pos = 0;
+
     std::vector<ast::expr_ref<ast::expr>> nodes{};
-    while (m_pos < m_fi.tokens.size())
+    while (m_pos < m_fd.tokens.size())
     {
         auto node = parse_expr();
         if (!node)
@@ -199,13 +216,17 @@ ast::expr_ref<ast::expr> parser::parse_multiplicative(void)
 
 ast::expr_ref<ast::expr> parser::parse_unary()
 {
-    if (auto tok = current(); tok && tok->get_kind() == token::kind::bang)
+    if (auto tok = current())
     {
-        advance();
-        auto operand = parse_unary();
-        return ast::make_expr<ast::unary_expr>(ast::unary_expr::op_kind::logical_not,
-                                               std::move(operand));
+        if (tok->is_unary())
+        {
+            advance();
+            auto operand = parse_unary();
+            auto opk = to_unary_opkind(tok->get_kind());
+            return ast::make_expr<ast::unary_expr>(*opk, std::move(operand));
+        }
     }
+
     return parse_postfix();
 }
 
@@ -371,7 +392,7 @@ parser::__fndecl parser::parse_function_decl(void)
 
         auto p_name = consume(token::kind::identifier);
         if (!p_name)
-            error(*previous(), "expected identifier after {}", m_fi.tokens.at(m_pos - 1));
+            error(*previous(), "expected identifier after {}", m_fd.tokens.at(m_pos - 1));
 
         params.push_back(p_name->get_value());
 

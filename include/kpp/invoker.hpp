@@ -15,9 +15,9 @@ struct function;
 struct invoker
 {
     virtual ~invoker() = default;
-    virtual obj::object_ref<object> invoke_function(
-        function const &fn, obj::object_ref<object> self,
-        std::vector<obj::object_ref<object>> args) = 0;
+    virtual obj::object_ref<object> invoke_function(function const &fn,
+                                                    obj::object_ref<object> self,
+                                                    std::vector<obj::object_ref<object>> args) = 0;
 };
 
-}
+} // namespace kpp

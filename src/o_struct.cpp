@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "kpp/ast.hpp"
+#include "kpp/ffi/scalar.hpp"
 #include "kpp/invoker.hpp"
 #include "kpp/object/o_bool.hpp"
 #include "kpp/object/o_null.hpp"
@@ -18,13 +19,17 @@
 namespace kpp::obj
 {
 
-std::string
-struct_object::to_str(std::size_t indent) const
+std::string struct_object::to_str(std::size_t indent) const
 {
     std::string padding(indent, ' ');
     std::string child_padding(indent + 4, ' ');
 
     std::string res = get_name() + " {\n";
+
+    if (m_layout)
+        for (auto const &f : m_layout->fields)
+            res += child_padding + f.name + " = " +
+                   ffi::read_scalar(m_buffer.data() + f.offset, f.type)->to_str() + "\n";
 
     for (auto const &[name, value] : m_properties)
     {
@@ -42,21 +47,43 @@ struct_object::to_str(std::size_t indent) const
     return res;
 }
 
+ffi::field_desc const *struct_object::find_field(std::string const &name) const
+{
+    if (m_layout)
+        for (auto const &f : m_layout->fields)
+            if (f.name == name)
+                return &f;
+    return nullptr;
+}
+
+void struct_object::write_field(ffi::field_desc const &f, object_ref<object> const &value)
+{
+    auto &strings = m_field_strings[f.name];
+    strings.clear();
+    ffi::write_scalar(m_buffer.data() + f.offset, f.type, value, strings);
+}
+
 void struct_object::define_property(std::string const &name, object_ref<object> value)
 {
-    m_properties[name] = value;
+    if (auto *f = find_field(name))
+        write_field(*f, value);
+    else
+        m_properties[name] = value;
 }
 
 auto struct_object::set_property(std::string const &name, object_ref<object> &value)
     -> std::expected<void, std::string>
 {
-    m_properties[name] = value;
+    define_property(name, value);
     return {};
 }
 
 auto struct_object::get_property(std::string const &name)
     -> std::expected<object_ref<object>, std::string>
 {
+    if (auto *f = find_field(name))
+        return ffi::read_scalar(m_buffer.data() + f->offset, f->type);
+
     if (auto it = m_properties.find(name); it != m_properties.end())
         return it->second;
 
@@ -70,7 +97,9 @@ auto struct_object::get_property(std::string const &name)
 std::vector<std::string> struct_object::list_property_names() const
 {
     std::vector<std::string> out;
-    out.reserve(m_properties.size());
+    if (m_layout)
+        for (auto const &f : m_layout->fields)
+            out.push_back(f.name);
     for (auto const &[name, _] : m_properties)
         out.push_back(name);
     return out;

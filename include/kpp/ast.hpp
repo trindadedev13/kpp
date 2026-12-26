@@ -645,15 +645,16 @@ struct conditional_expr : expr
 };
 
 /** Represents an Unary operator
-  * Example
-  * !null 
-  * Returns bool true
-  */
+ * Example
+ * !null
+ * Returns bool true
+ */
 struct unary_expr : expr
 {
     enum class op_kind
     {
-        logical_not
+        logical_not,
+        address_accessor
     };
 
     op_kind kind;
@@ -673,7 +674,7 @@ struct unary_expr : expr
     void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
     {
         append_tree_prefix(out, prefix, is_last);
-        out += "unary not\n";
+        out += "unary \n";
 
         auto child_prefix = prefix + (is_last ? "    " : "│   ");
         operand->print_tree(out, child_prefix, true);
@@ -713,9 +714,9 @@ struct extern_function_directive_expr : directive_expr
     std::vector<expr_ref<expr>> params_types;
 
     extern_function_directive_expr(expr_ref<expr> &name_,
-                          expr_ref<expr> &ret_type_,
-                          expr_ref<expr> &lib_,
-                          std::vector<expr_ref<expr>> &params_types_)
+                                   expr_ref<expr> &ret_type_,
+                                   expr_ref<expr> &lib_,
+                                   std::vector<expr_ref<expr>> &params_types_)
         : directive_expr{name_},
           ret_type{std::move(ret_type_)},
           lib{std::move(lib_)},
@@ -786,16 +787,16 @@ struct import_directive_expr : directive_expr
     }
 };
 
-/** Represents the @extern struct directive 
-  * Example
-  * @extern
-  * struct Color do
-  *  let r: uchar
-  *  let g: uchar
-  *  let b: uchar
-  *  let a: uchar
-  * end
-  */
+/** Represents the @extern struct directive
+ * Example
+ * @extern
+ * struct Color do
+ *  let r: uchar
+ *  let g: uchar
+ *  let b: uchar
+ *  let a: uchar
+ * end
+ */
 struct extern_struct_directive_expr : directive_expr
 {
     struct field
@@ -806,10 +807,7 @@ struct extern_struct_directive_expr : directive_expr
 
     std::vector<field> fields;
 
-    extern_struct_directive_expr(
-        expr_ref<expr> name_,
-        std::vector<field> fields_
-    )
+    extern_struct_directive_expr(expr_ref<expr> name_, std::vector<field> fields_)
         : directive_expr{name_},
           fields{std::move(fields_)}
     {

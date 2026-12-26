@@ -1,0 +1,51 @@
+@extern
+struct sockaddr_in do
+    let family: ushort
+    let port: ushort
+    let ip: uint
+    let zero: uint64_t
+end
+
+@extern
+struct option do
+    let value: int
+end
+
+let socket = @extern("socket", "int", "c", "int", "int", "int")
+let setsockopt = @extern("setsockopt", "int", "c", "int", "int", "int", "option*", "int")
+let bind = @extern("bind", "int", "c", "int", "sockaddr_in*", "int")
+let listen = @extern("listen", "int", "c", "int", "int")
+let accept = @extern("accept", "int", "c", "int", "pointer", "pointer")
+let recv = @extern("recv", "long", "c", "int", "pointer", "ulong", "int")
+let write = @extern("write", "long", "c", "int", "pointer", "ulong")
+let close = @extern("close", "int", "c", "int")
+let htons = @extern("htons", "ushort", "c", "ushort")
+let strlen = @extern("strlen", "ulong", "c", "pointer")
+let perror = @extern("perror", "void", "c", "pointer")
+
+let AF_INET = 2
+let ip = 0
+let addr = sockaddr_in::new(AF_INET, htons(8080), ip, 0)
+let um = option::new(1)
+
+let resp = "HTTP/1.1 200 OK\nContent-Type: text/plain\nConnection: close\n\nola da kpp\n"
+
+let fd = socket(2, 1, 0)
+
+let SOL_SOCKET = 1
+let SO_REUSEADDR = 2
+setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &um, 4)
+
+if (bind(fd, &addr, 16) != 0) do
+    perror("bind")
+end
+
+listen(fd, 16)
+
+let MSG_TRUNC = 32
+while (true) do
+    let cli = accept(fd, null, null)
+    recv(cli, null, 4096, MSG_TRUNC)
+    write(cli, resp, strlen(resp))
+    close(cli)
+end

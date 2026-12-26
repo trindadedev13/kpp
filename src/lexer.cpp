@@ -33,13 +33,18 @@
 namespace kpp
 {
 
-file_info &lexer::tokenize()
+void lexer::tokenize(file_data *fd)
 {
+    m_fd = fd;
+    m_pos = 0;
+    m_line = 1;
+    m_col = 1;
+
     std::vector<token> tokens;
 
     auto advance = [&](std::size_t of = 1)
     {
-        if (m_fi.content.at(m_pos) == '\n')
+        if (m_fd->content.at(m_pos) == '\n')
         {
             m_line++;
             m_col = 1;
@@ -51,7 +56,7 @@ file_info &lexer::tokenize()
         m_pos += of;
     };
 
-    auto clen = m_fi.content.length();
+    auto clen = m_fd->content.length();
 
     auto next = [&]() -> char
     {
@@ -60,7 +65,7 @@ file_info &lexer::tokenize()
             return '\0';
         }
 
-        return m_fi.content.at(m_pos + 1);
+        return m_fd->content.at(m_pos + 1);
     };
 
     auto read_string = [&]() -> std::pair<std::string, bool>
@@ -69,13 +74,13 @@ file_info &lexer::tokenize()
         advance();
         while (m_pos < clen)
         {
-            auto ch = m_fi.content.at(m_pos);
+            auto ch = m_fd->content.at(m_pos);
             if (ch == '\\')
             {
                 advance();
                 if (m_pos >= clen)
                     break;
-                auto next = m_fi.content.at(m_pos);
+                auto next = m_fd->content.at(m_pos);
                 switch (next)
                 {
                 case 'n':
@@ -120,7 +125,7 @@ file_info &lexer::tokenize()
 
     while (m_pos < clen)
     {
-        auto ch = m_fi.content.at(m_pos);
+        auto ch = m_fd->content.at(m_pos);
         if (std::isspace(ch))
         {
             advance();
@@ -130,11 +135,11 @@ file_info &lexer::tokenize()
         if (ch == '/' && next() == '/')
         {
             advance(2);
-            while (m_pos < clen && m_fi.content.at(m_pos) != '\n')
+            while (m_pos < clen && m_fd->content.at(m_pos) != '\n')
                 advance();
             continue;
         }
-        
+
         auto nx = next();
         auto two = [&](char a, char b, token::kind k)
         {
@@ -145,10 +150,8 @@ file_info &lexer::tokenize()
             return true;
         };
 
-        if (two('=', '=', token::kind::equals_equals) ||
-            two('!', '=', token::kind::bang_equals) ||
-            two('<', '=', token::kind::less_equal) ||
-            two('>', '=', token::kind::greater_equal) ||
+        if (two('=', '=', token::kind::equals_equals) || two('!', '=', token::kind::bang_equals) ||
+            two('<', '=', token::kind::less_equal) || two('>', '=', token::kind::greater_equal) ||
             two('-', '>', token::kind::arrow))
             continue;
 
@@ -188,11 +191,11 @@ file_info &lexer::tokenize()
             auto start = m_pos;
             while (m_pos < clen)
             {
-                auto ch = m_fi.content.at(m_pos);
+                auto ch = m_fd->content.at(m_pos);
                 if (std::isdigit(static_cast<unsigned char>(ch)))
                     advance();
                 else if (ch == '.' && !dot && (m_pos + 1 < clen) &&
-                         std::isdigit(static_cast<unsigned char>(m_fi.content.at(m_pos + 1))))
+                         std::isdigit(static_cast<unsigned char>(m_fd->content.at(m_pos + 1))))
                 {
                     dot = true;
                     advance();
@@ -201,7 +204,7 @@ file_info &lexer::tokenize()
                     break;
             }
 
-            auto num = m_fi.content.substr(start, m_pos - start);
+            auto num = m_fd->content.substr(start, m_pos - start);
             if (num.empty())
             {
                 panic("Can't extract number at [{}, {}]", m_line, m_col);
@@ -215,13 +218,14 @@ file_info &lexer::tokenize()
         {
             auto start = m_pos;
             while (m_pos < clen &&
-                   (std::isalpha(m_fi.content.at(m_pos)) || std::isdigit(m_fi.content.at(m_pos)) ||
-                    m_fi.content.at(m_pos) == '_' || m_fi.content.at(m_pos) == '@'))
+                   (std::isalpha(m_fd->content.at(m_pos)) ||
+                    std::isdigit(m_fd->content.at(m_pos)) || m_fd->content.at(m_pos) == '_' ||
+                    m_fd->content.at(m_pos) == '@'))
             {
                 advance();
             }
 
-            auto word = m_fi.content.substr(start, m_pos - start);
+            auto word = m_fd->content.substr(start, m_pos - start);
             if (word.empty())
             {
                 panic("Can't get identifier at [{}, {}]", m_line, m_col);
@@ -251,8 +255,7 @@ file_info &lexer::tokenize()
         panic("unexpected character {} at [{}, {}, pos = {}]", ch, m_line, m_col, m_pos);
     }
     push_token("", token::kind::eof);
-    m_fi.tokens = tokens;
-    return m_fi;
+    m_fd->tokens = tokens;
 }
 
 } // namespace kpp
