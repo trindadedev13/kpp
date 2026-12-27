@@ -23,6 +23,9 @@
 #include <cctype>
 #include <cstddef>
 #include <expected>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,6 +36,7 @@
 #include "kpp/ffi/struct.hpp"
 #include "kpp/ffi/type.hpp"
 #include "kpp/function.hpp"
+#include "kpp/lexer.hpp"
 #include "kpp/method.hpp"
 #include "kpp/object/o_block.hpp"
 #include "kpp/object/o_bool.hpp"
@@ -44,6 +48,7 @@
 #include "kpp/object/o_string.hpp"
 #include "kpp/object/o_struct.hpp"
 #include "kpp/object/object.hpp"
+#include "kpp/parser.hpp"
 
 namespace kpp
 {
@@ -138,6 +143,7 @@ void interpreter::visit(ast::function_expr const &expr)
 {
     auto obj = obj::make_object<obj::function_object>(function{&expr});
     current_scope().define(expr.name, obj);
+    remember_home(&expr);
     m_result = obj;
 }
 
@@ -188,6 +194,16 @@ auto interpreter::call_function(function const &fn,
     if (fn.is_common())
     {
         auto *common = fn.as_common();
+
+        /** a module function must see the globals of its own module */
+        auto home = m_homes.find(common);
+        bool const has_home = home != m_homes.end();
+        if (has_home)
+        {
+            scope globals = home->second; // shares the variables
+            m_scopes.push_back(std::move(globals));
+        }
+
         m_scopes.emplace_back();
         if (self)
         {
@@ -204,6 +220,8 @@ auto interpreter::call_function(function const &fn,
 
         auto result = run_block(*common->block);
         m_scopes.pop_back();
+        if (has_home)
+            m_scopes.pop_back();
         return result;
     }
 
@@ -453,6 +471,15 @@ void interpreter::visit(ast::namespace_access_expr const &expr)
 {
     auto obj = eval(*expr.obj);
 
+    /** module::name */
+    if (auto mod = std::dynamic_pointer_cast<obj::module_object>(obj))
+    {
+        if (!mod->globals.contains(expr.name))
+            panic("module {} has no member {}", mod->path, expr.name);
+        m_result = mod->globals.get(expr.name);
+        return;
+    }
+
     auto type = std::dynamic_pointer_cast<obj::type_object>(obj);
     if (!type)
         panic("'::' can only be used on types");
@@ -506,6 +533,7 @@ void interpreter::visit(ast::struct_aggregate_expr const &expr)
         {
             auto obj_fn = obj::make_object<obj::method_object>(method{nullptr, function{fn}});
             struct_type->define_method(fn->name, obj_fn);
+            remember_home(fn);
         }
         else if (auto *var = dynamic_cast<ast::var_decl_expr *>(e.get()))
         {
@@ -573,9 +601,73 @@ void interpreter::visit(ast::extern_function_directive_expr const &expr)
     m_result = o;
 }
 
+static ast::program parse_file(std::string const &path)
+{
+    std::ifstream ifs{path};
+    if (!ifs.is_open())
+        panic("cannot open file {}", path);
+    std::string content{std::istreambuf_iterator<char>{ifs}, {}};
+    content += '\n';
+
+    file_data fd{path, content};
+    lexer l{};
+    l.tokenize(&fd);
+
+    parser p{};
+    return p.parse(fd);
+}
+
+void interpreter::remember_home(ast::function_expr const *fn)
+{
+    if (m_loading)
+        m_homes.insert_or_assign(fn, m_loading->globals);
+}
+
+auto interpreter::import_module(std::string const &name) -> std::shared_ptr<obj::module_object>
+{
+    namespace fs = std::filesystem;
+
+    /** relative to the module doing the import, or to the cwd in the main file */
+    fs::path base = m_loading ? fs::path{m_loading->path}.parent_path() : fs::current_path();
+    fs::path file = base / (name + ".kpp");
+
+    if (!fs::exists(file))
+        panic("cannot import {}: {} not found", name, file.string());
+
+    auto key = fs::canonical(file).string();
+    if (auto it = m_modules.find(key); it != m_modules.end())
+    {
+        if (it->second->loading)
+            panic("circular import of {}", name);
+        return it->second;
+    }
+
+    auto mod = std::make_shared<obj::module_object>(key);
+    mod->program = parse_file(key);
+    m_modules.emplace(key, mod);
+
+    /** the module runs on its own scope stack, it can't see the importer */
+    std::vector<scope> saved_scopes;
+    saved_scopes.swap(m_scopes);
+    auto *previous = m_loading;
+
+    m_scopes.push_back(mod->globals);
+    m_loading = mod.get();
+
+    for (auto &e : mod->program.body)
+        (void)eval(*e);
+
+    m_loading = previous;
+    m_scopes.swap(saved_scopes);
+    mod->loading = false;
+
+    return mod;
+}
+
 void interpreter::visit(ast::import_directive_expr const &expr)
 {
-    todo();
+    auto name = eval(*expr.name)->to_str();
+    m_result = import_module(name);
 }
 
 static std::string ident_name(ast::expr const &e, char const *what)

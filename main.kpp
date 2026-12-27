@@ -1,28 +1,10 @@
-let puts = @extern("puts", "int", "c", "pointer")
+let cstd = @import("c/stdlib")
 
 @extern
-struct sockaddr_in do
-    let sin_family: ushort
-    let sin_port: ushort
-    let sin_addr: uint32_t
-
-    // as we don't have arrays
-    let sin_zero0: uint8_t
-    let sin_zero1: uint8_t
-    let sin_zero2: uint8_t
-    let sin_zero3: uint8_t
-    let sin_zero4: uint8_t
-    let sin_zero5: uint8_t
-    let sin_zero6: uint8_t
-    let sin_zero7: uint8_t
+struct Person do
+  let name: char
+  let age: int
 end
 
-// bind(int, sockaddr_in *, int)
-let bind = @extern("bind", "int", "c", "int", "pointer", "int")
-
-let addr = sockaddr_in::new(
-    2, 36895, 0,
-    0, 0, 0, 0, 0, 0, 0, 0)
-
-puts(&addr)
-bind(0, &addr, 0)
+let me = Person::new("Aquiles", 15)
+cstd::puts(me)

@@ -1,0 +1,28 @@
+@extern
+struct sockaddr_in do
+    let family: ushort
+    let port: ushort
+    let ip: uint
+    let zero: uint64_t
+end
+
+@extern
+struct option do
+    let value: int
+end
+
+let socket = @extern("socket", "int", "c", "int", "int", "int")
+let setsockopt = @extern("setsockopt", "int", "c", "int", "int", "int", "option*", "int")
+let bind = @extern("bind", "int", "c", "int", "sockaddr_in*", "int")
+let listen = @extern("listen", "int", "c", "int", "int")
+let accept = @extern("accept", "int", "c", "int", "pointer", "pointer")
+let recv = @extern("recv", "long", "c", "int", "pointer", "ulong", "int")
+let htons = @extern("htons", "ushort", "c", "ushort")
+
+let perror = @extern("perror", "void", "c", "pointer")
+let puts = @extern("puts", "int", "c", "pointer")
+
+let strlen = @extern("strlen", "ulong", "c", "pointer")
+
+let write = @extern("write", "long", "c", "int", "pointer", "ulong")
+let close = @extern("close", "int", "c", "int")

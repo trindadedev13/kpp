@@ -28,44 +28,15 @@
 #include <vector>
 
 #include "kpp/ast.hpp"
+#include "kpp/scope.hpp"
 #include "kpp/ffi/so.hpp"
 #include "kpp/function.hpp"
 #include "kpp/invoker.hpp"
+#include "kpp/object/o_module.hpp"
 #include "kpp/object/object.hpp"
 
 namespace kpp
 {
-
-struct scope
-{
-    void define(std::string name, obj::object_ref<object> obj)
-    {
-        m_values.emplace(std::move(name), obj);
-    }
-
-    std::expected<void, std::string> set(std::string const &name, obj::object_ref<object> obj)
-    {
-        auto it = m_values.find(name);
-        if (it == m_values.end())
-            return std::unexpected{std::format("no object {} in current scopes", name)};
-
-        it->second = obj;
-        return {};
-    }
-
-    bool contains(std::string const &name) const
-    {
-        return m_values.contains(name);
-    }
-
-    obj::object_ref<object> &get(std::string const &name)
-    {
-        return m_values.at(name);
-    }
-
-private:
-    std::unordered_map<std::string, obj::object_ref<object>> m_values;
-};
 
 struct so_manager
 {
@@ -86,7 +57,9 @@ private:
     std::unordered_map<std::string, std::shared_ptr<ffi::so>> libraries;
 };
 
-struct interpreter final : public ast::expr_visitor, public invoker
+struct interpreter final
+    : public ast::expr_visitor,
+      public invoker
 {
     // executes the entire ast
     auto eval(ast::program) -> obj::object_ref<object>;
@@ -110,6 +83,15 @@ private:
     context ctx;
     so_manager soman;
 
+    std::unordered_map<std::string, std::shared_ptr<obj::module_object>> m_modules;
+    /** module being loaded right now, null in the main file */
+    obj::module_object *m_loading = nullptr;
+    /** globals of the module where each function was declared */
+    std::unordered_map<ast::function_expr const *, scope> m_homes;
+
+    auto import_module(std::string const &name) -> std::shared_ptr<obj::module_object>;
+    void remember_home(ast::function_expr const *fn);
+
     scope &current_scope(void)
     {
         return m_scopes.back();
@@ -126,8 +108,7 @@ private:
                        std::vector<obj::object_ref<object>> args) -> obj::object_ref<object>;
     auto run_block(ast::block_expr const &) -> obj::object_ref<object>;
     auto directive_text(ast::expr const &e) -> std::string;
-    auto to_objects(std::vector<ast::expr_ref<ast::expr>> const &args)
-        -> std::vector<obj::object_ref<object>>;
+    auto to_objects(std::vector<ast::expr_ref<ast::expr>> const &args) -> std::vector<obj::object_ref<object>>;
 
     // expr_visitor
     void visit(ast::literal_expr<std::string> const &) override;

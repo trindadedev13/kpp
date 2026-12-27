@@ -1,3 +1,4 @@
+// TODO: use from c/stdlib
 @extern
 struct sockaddr_in do
     let family: ushort
@@ -39,6 +40,9 @@ setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &um, 4)
 if (bind(fd, &addr, 16) != 0) do
     perror("bind")
 end
+
+let a = 2772
+&a
 
 listen(fd, 16)
 
