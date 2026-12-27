@@ -56,6 +56,8 @@ struct aggregate_expr;
 struct struct_aggregate_expr;
 struct conditional_expr;
 struct unary_expr;
+struct array_expr;
+struct index_access_expr;
 
 struct extern_function_directive_expr;
 struct import_directive_expr;
@@ -83,6 +85,8 @@ struct expr_visitor
     virtual void visit(struct_aggregate_expr const &) = 0;
     virtual void visit(conditional_expr const &) = 0;
     virtual void visit(unary_expr const &) = 0;
+    virtual void visit(array_expr const &) = 0;
+    virtual void visit(index_access_expr const &) = 0;
 
     virtual void visit(extern_function_directive_expr const &) = 0;
     virtual void visit(import_directive_expr const &) = 0;
@@ -678,6 +682,67 @@ struct unary_expr : expr
 
         auto child_prefix = prefix + (is_last ? "    " : "│   ");
         operand->print_tree(out, child_prefix, true);
+    }
+};
+
+/** Represents an array
+ * let a = [0, 1, 2]
+ */
+struct array_expr : expr
+{
+    std::vector<expr_ref<expr>> values;
+
+    array_expr(std::vector<expr_ref<expr>> _values)
+        : values{std::move(_values)}
+    {
+    }
+
+    void accept(expr_visitor &visitor) const override
+    {
+        return visitor.visit(*this);
+    }
+
+    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    {
+        append_tree_prefix(out, prefix, is_last);
+        out += std::format("array \n");
+
+        auto child_prefix = prefix + (is_last ? "    " : "│   ");
+        for (auto i{0}; i < values.size(); ++i)
+        {
+            values[i]->print_tree(out, child_prefix, i == values.size() - 1);
+        }
+    }
+};
+
+/** Represents an index access
+ * let a = [0, 1, 2]
+ * a[0] // the access
+ */
+struct index_access_expr : expr
+{
+    expr_ref<expr> left;
+    expr_ref<expr> index;
+
+    index_access_expr(expr_ref<expr> _left, expr_ref<expr> _index)
+        : left{std::move(_left)},
+          index{std::move(_index)}
+    {
+    }
+
+    void accept(expr_visitor &visitor) const override
+    {
+        return visitor.visit(*this);
+    }
+
+    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    {
+        append_tree_prefix(out, prefix, is_last);
+        out += std::format("array \n");
+
+        auto child_prefix = prefix + (is_last ? "    " : "│   ");
+        left->print_tree(out, child_prefix, false);
+        index->print_tree(out, child_prefix, true);
     }
 };
 

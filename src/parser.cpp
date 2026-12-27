@@ -247,6 +247,12 @@ ast::expr_ref<ast::expr> parser::parse_postfix()
             break;
         }
 
+        case token::kind::open_bracket:
+        {
+            expr = parse_index_access(std::move(expr));
+            break;
+        }
+
         case token::kind::dot:
         {
             auto dot = advance();
@@ -340,6 +346,9 @@ ast::expr_ref<ast::expr> parser::parse_primary()
         auto value_expr = advance();
         return ast::make_expr<ast::literal_expr<std::string>>(value_expr->get_value());
     }
+
+    case token::kind::open_bracket:
+        return parse_array();
 
     case token::kind::keyword:
     {
@@ -759,6 +768,56 @@ ast::expr_ref<ast::extern_struct_directive_expr> parser::parse_extern_struct_dir
         error(*previous(), "extern struct has no fields.");
 
     return ast::make_expr<ast::extern_struct_directive_expr>(std::move(name), std::move(fields));
+}
+
+auto parser::parse_array(void) -> ast::expr_ref<ast::array_expr>
+{
+    advance(); // [
+
+    std::vector<ast::expr_ref<ast::expr>> values;
+    while (1)
+    {
+        auto next = current();
+        if (!next)
+            error(*previous(), "expected values or ']' (close bracket) after '[' (open bracket)");
+        if (next->get_kind() == token::kind::close_bracket)
+        {
+            advance(); // ]
+            break;
+        }
+
+        auto expr = parse_expr();
+        if (!expr)
+            error(*next, "failed to parse expr");
+        values.push_back(std::move(expr));
+
+        next = current();
+        if (next)
+        {
+            if (next->get_kind() == token::kind::comma)
+                advance(); // ,
+            else if (next->get_kind() != token::kind::close_bracket)
+                error(*previous(), "expected ',' (comma) or ']'(close bracket) after expr");
+        }
+    }
+    return ast::make_expr<ast::array_expr>(std::move(values));
+}
+
+auto parser::parse_index_access(ast::expr_ref<ast::expr> left)
+    -> ast::expr_ref<ast::index_access_expr>
+{
+    advance(); // [
+
+    auto expr = parse_expr();
+    if (!expr)
+        error(*previous(), "failed to parse expr");
+
+    auto tok = current();
+    if (!tok || tok->get_kind() != token::kind::close_bracket)
+        error((tok) ? *tok : *previous(), "expected ']' (close bracket) after index");
+    advance(); // ]
+
+    return ast::make_expr<ast::index_access_expr>(std::move(left), std::move(expr));
 }
 
 } // namespace kpp

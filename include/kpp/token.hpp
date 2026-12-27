@@ -58,6 +58,8 @@ struct token
         bang,
         percent,
         ampersand,
+        open_bracket,
+        close_bracket,
         string_lit,
         number_lit,
         bool_lit,
@@ -133,6 +135,8 @@ struct token
         arr['>'] = token::kind::greater_than;
         arr['!'] = token::kind::bang;
         arr['&'] = token::kind::ampersand;
+        arr['['] = token::kind::open_bracket;
+        arr[']'] = token::kind::close_bracket;
         return arr;
     }();
 

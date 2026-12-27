@@ -28,12 +28,12 @@
 #include <vector>
 
 #include "kpp/ast.hpp"
-#include "kpp/scope.hpp"
 #include "kpp/ffi/so.hpp"
 #include "kpp/function.hpp"
 #include "kpp/invoker.hpp"
 #include "kpp/object/o_module.hpp"
 #include "kpp/object/object.hpp"
+#include "kpp/scope.hpp"
 
 namespace kpp
 {
@@ -57,9 +57,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<ffi::so>> libraries;
 };
 
-struct interpreter final
-    : public ast::expr_visitor,
-      public invoker
+struct interpreter final : public ast::expr_visitor, public invoker
 {
     // executes the entire ast
     auto eval(ast::program) -> obj::object_ref<object>;
@@ -108,7 +106,8 @@ private:
                        std::vector<obj::object_ref<object>> args) -> obj::object_ref<object>;
     auto run_block(ast::block_expr const &) -> obj::object_ref<object>;
     auto directive_text(ast::expr const &e) -> std::string;
-    auto to_objects(std::vector<ast::expr_ref<ast::expr>> const &args) -> std::vector<obj::object_ref<object>>;
+    auto to_objects(std::vector<ast::expr_ref<ast::expr>> const &args)
+        -> std::vector<obj::object_ref<object>>;
 
     // expr_visitor
     void visit(ast::literal_expr<std::string> const &) override;
@@ -129,6 +128,8 @@ private:
     void visit(ast::struct_aggregate_expr const &) override;
     void visit(ast::conditional_expr const &) override;
     void visit(ast::unary_expr const &) override;
+    void visit(ast::array_expr const &) override;
+    void visit(ast::index_access_expr const &) override;
 
     void visit(ast::extern_function_directive_expr const &) override;
     void visit(ast::import_directive_expr const &) override;

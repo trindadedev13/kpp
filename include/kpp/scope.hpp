@@ -1,9 +1,9 @@
 #pragma once
 
-#include <string>
-#include <memory>
-#include <unordered_map>
 #include <format>
+#include <memory>
+#include <string>
+#include <unordered_map>
 
 #include "kpp/object/object.hpp"
 
@@ -42,4 +42,4 @@ private:
     std::shared_ptr<values_map> m_values = std::make_shared<values_map>();
 };
 
-}
+} // namespace kpp

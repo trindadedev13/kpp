@@ -62,6 +62,9 @@ private:
     ast::expr_ref<ast::var_decl_expr> parse_var_decl(void);
     ast::expr_ref<ast::return_expr> parse_return(void);
     ast::expr_ref<ast::block_expr> parse_block(void);
+    ast::expr_ref<ast::array_expr> parse_array(void);
+    ast::expr_ref<ast::index_access_expr> parse_index_access(ast::expr_ref<ast::expr>);
+
     ast::expr_ref<ast::aggregate_expr> parse_aggregate(const std::string &);
     ast::expr_ref<ast::struct_aggregate_expr> parse_struct(void);
 

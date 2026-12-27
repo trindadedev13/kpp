@@ -75,7 +75,7 @@ struct object : public std::enable_shared_from_this<object>
     auto find_method(std::string const &name)
         -> std::unordered_map<std::string, obj::object_ref<object>>::iterator;
     auto methods_end() -> std::unordered_map<std::string, obj::object_ref<object>>::iterator;
-    virtual auto list_methods() const -> std::vector<std::string>;
+    virtual auto list_methods() -> std::vector<obj::object_ref<object>>;
 
     virtual auto get_property(std::string const &name)
         -> std::expected<obj::object_ref<object>, std::string>;
@@ -213,6 +213,11 @@ static inline object_ref<type_object> get_method_type()
 static inline object_ref<type_object> get_struct_type()
 {
     return get_builtin_type("struct").value_or(nullptr);
+}
+
+static inline object_ref<type_object> get_array_type()
+{
+    return get_builtin_type("array").value_or(nullptr);
 }
 
 static inline auto get_type(std::string const &name)

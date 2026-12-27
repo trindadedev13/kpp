@@ -1,10 +1,14 @@
-let cstd = @import("c/stdlib")
+let c = @import("c/stdlib")
 
-@extern
-struct Person do
-  let name: char
-  let age: int
-end
+let arr = [
+  "Laranja",
+  "Maça",
+  "Banana"
+]
 
-let me = Person::new("Aquiles", 15)
-cstd::puts(me)
+c::puts("Metodos da classe array:")
+c::puts(arr.get_methods())
+
+c::puts("")
+c::puts("Array de Frutas:")
+c::puts(arr)

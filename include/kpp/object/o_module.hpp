@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "kpp/ast.hpp"
-#include "kpp/scope.hpp"
 #include "kpp/ffi/struct.hpp"
 #include "kpp/object/object.hpp"
+#include "kpp/scope.hpp"
 
 namespace kpp::obj
 {

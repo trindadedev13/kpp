@@ -41,7 +41,10 @@ static bool g_dump = false;
 
 _BuiltinAPI static const char g_builtins[] = {
 #embed "../builtin/pointer.kpp"
-    , 0x00};
+    ,
+#embed "../builtin/array.kpp"
+    ,
+    0x00};
 
 _BuiltinAPI static kpp::ast::program parse_builtin_program(void)
 {

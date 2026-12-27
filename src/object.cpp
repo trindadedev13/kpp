@@ -12,6 +12,7 @@
 #include "kpp/ast.hpp"
 #include "kpp/function.hpp"
 #include "kpp/method.hpp"
+#include "kpp/object/o_array.hpp"
 #include "kpp/object/o_method.hpp"
 #include "kpp/object/o_string.hpp"
 
@@ -114,11 +115,11 @@ auto object::methods_end() -> std::unordered_map<std::string, obj::object_ref<ob
     return methods.end();
 }
 
-auto object::list_methods(void) const -> std::vector<std::string>
+auto object::list_methods(void) -> std::vector<obj::object_ref<object>>
 {
-    std::vector<std::string> vec;
-    for (auto const &[_, v] : methods)
-        vec.push_back(v->get_name());
+    std::vector<obj::object_ref<object>> vec;
+    for (auto const &[_, m] : methods)
+        vec.push_back(m);
     return vec;
 }
 
@@ -247,8 +248,8 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
                     }));
 
     to->define_method(
-        "print_methods",
-        make_method("print_methods",
+        "get_methods",
+        make_method("get_methods",
                     [](object_ref<object> self, auto const &, invoker &) -> object_ref<object>
                     {
                         /** `Type::print_methods()` lists Type's methods; `value.print_methods()`
@@ -256,11 +257,7 @@ void obj::type_object::register_methods(obj::object_ref<type_object> to)
                         auto ty = std::dynamic_pointer_cast<type_object>(self);
                         if (!ty)
                             ty = self->get_type();
-                        auto ms = ty->list_methods();
-                        std::println("{} methods: ", ty->get_name());
-                        for (auto const &m : ms)
-                            std::println("  {}", m);
-                        return make_object<string_object>(join(ms, ", "));
+                        return make_object<array_object>(ty->list_methods());
                     }));
 }
 
@@ -299,6 +296,7 @@ obj::_types obj::_types::create()
     ts.builtin_types["function"] = _cr("function", meta_base, meta_base);
     ts.builtin_types["method"] = _cr("method", meta_base, meta_base);
     ts.builtin_types["struct"] = _cr("struct", meta_base, meta_base);
+    ts.builtin_types["array"] = _cr("array", meta_base, meta_base);
 
     return ts;
 }

@@ -38,6 +38,7 @@
 #include "kpp/function.hpp"
 #include "kpp/lexer.hpp"
 #include "kpp/method.hpp"
+#include "kpp/object/o_array.hpp"
 #include "kpp/object/o_block.hpp"
 #include "kpp/object/o_bool.hpp"
 #include "kpp/object/o_function.hpp"
@@ -524,8 +525,10 @@ void interpreter::visit(ast::aggregate_expr const &expr)
 
 void interpreter::visit(ast::struct_aggregate_expr const &expr)
 {
-    auto struct_type =
-        obj::make_object<obj::type_object>(expr.name, obj::get_type_type(), obj::get_type_type());
+    auto builtin = obj::get_builtin_type(expr.name);
+    auto struct_type = (builtin) ? *builtin
+                                 : obj::make_object<obj::type_object>(
+                                       expr.name, obj::get_type_type(), obj::get_type_type());
 
     for (auto &e : expr.block->body)
     {
@@ -544,24 +547,27 @@ void interpreter::visit(ast::struct_aggregate_expr const &expr)
         }
     }
 
-    struct_type->define_method(
-        "new",
-        obj::make_method("new",
-                         [struct_type](obj::object_ref<object>,
-                                       std::vector<obj::object_ref<object>> const &args,
-                                       invoker &inv) -> obj::object_ref<object>
-                         {
-                             auto ins = obj::make_object<obj::struct_object>(struct_type);
-                             if (auto it = struct_type->find_method("initialize");
-                                 it != struct_type->methods_end())
+    if (!builtin)
+    {
+        struct_type->define_method(
+            "new",
+            obj::make_method("new",
+                             [struct_type](obj::object_ref<object>,
+                                           std::vector<obj::object_ref<object>> const &args,
+                                           invoker &inv) -> obj::object_ref<object>
                              {
-                                 auto &mtd = obj::obj_cast<method &>(*it->second);
-                                 (void)inv.invoke_function(mtd.fn, ins, args);
-                             }
-                             return ins;
-                         }));
+                                 auto ins = obj::make_object<obj::struct_object>(struct_type);
+                                 if (auto it = struct_type->find_method("initialize");
+                                     it != struct_type->methods_end())
+                                 {
+                                     auto &mtd = obj::obj_cast<method &>(*it->second);
+                                     (void)inv.invoke_function(mtd.fn, ins, args);
+                                 }
+                                 return ins;
+                             }));
 
-    obj::deftypes.user_types[expr.name] = struct_type;
+        obj::deftypes.user_types[expr.name] = struct_type;
+    }
 
     m_result = struct_type;
 }
@@ -806,6 +812,27 @@ void interpreter::visit(ast::unary_expr const &expr)
     }
     }
     todo();
+}
+
+void interpreter::visit(ast::array_expr const &expr)
+{
+    auto values = to_objects(expr.values);
+    m_result = obj::make_object<obj::array_object>(values);
+}
+
+void interpreter::visit(ast::index_access_expr const &expr)
+{
+    auto left = eval(*expr.left);
+    auto index = eval(*expr.index);
+    if (!left->get_method("at"))
+        panic("Method 'at(idx)' not found for {}", left->get_name());
+
+    auto ret = left->call_method("at", {index}, *this);
+    if (!ret.has_value())
+        panic("Can't call method 'at(idx)' for {}: {}", left->get_name(), ret.error());
+
+    m_result = ret.value();
+    return;
 }
 
 } // namespace kpp
