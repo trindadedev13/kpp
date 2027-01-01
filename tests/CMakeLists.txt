@@ -59,6 +59,8 @@ foreach(name ${programs})
     add_test(NAME ${name} COMMAND test_${name})
 endforeach()
 
+add_test(NAME cli COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cli.sh $<TARGET_FILE:kpp>)
+
 # random signatures, called in both directions
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

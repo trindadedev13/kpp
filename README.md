@@ -54,6 +54,22 @@ Without C++ and Objective-C it's smaller, and everything else keeps working:
 cmake -S . -B .build -DKPP_CPP=OFF -DKPP_OBJC=OFF
 ```
 
+## Command line
+
+```sh
+kpp file.kpp a b            # run, `args` is ["a", "b"]
+kpp -e 'println(1 + 1)'
+kpp                         # interactive mode
+kpp check src               # syntax errors
+kpp test                    # *_test.kpp files, and their functions test_*
+kpp fmt src                 # indentation. It also removes the old `do`
+kpp new my_project
+kpp build main.kpp -o app   # an executable with the program and its modules
+kpp bindgen raylib.h --lib raylib -o raylib.kpp
+```
+
+`kpp help` shows everything.
+
 ## Syntax
 
 ### Variables
@@ -94,7 +110,7 @@ end
 ```
 
 In a single line, `then` separates the condition: `if x then y end`. `{ ... }` also works everywhere,
-and code with the old `do ... end` still runs.
+and code with the old `do ... end` still runs (`kpp fmt` converts it).
 
 Since line breaks matter, `(`, `[`, `-` and `&` in the beginning of a line start a new expression,
 except inside of parentheses.
@@ -207,7 +223,7 @@ println(geometry::scale)
 let inner = @import("lib/shapes").geometry // only one namespace of the module
 ```
 
-They're searched in the folder of the file, the current one, and `-I`.
+They're searched in the folder of the file, the current one, `-I`, `KPP_PATH`, and where `kpp` was installed.
 
 ## C
 
@@ -223,7 +239,7 @@ c::printf("%d\n", 42)
 Functions that only exist in the header (`static inline`) work too, with a C++ compiler. See
 [below](#templates-inline-functions-and-the-standard-library).
 
-Or write the declarations, which doesn't need a compiler:
+Or write the declarations, which doesn't need a compiler. `kpp bindgen` generates this from a header:
 
 ```kpp
 let m = @cdef("m", "double cos(double x);")
@@ -370,7 +386,7 @@ code::sort_by(v, work(a: int, b: int) -> bool { a > b })
   that has `token` (`lib::std::vector<lib::token>`).
 - An overloaded virtual method of a template can't be written in the language.
 - Where programs can't run compiled code that they've created, like iOS, only what's in the libraries
-  can be used.
+  can be used. It's the same for programs made by `kpp build` in a computer without a compiler.
 
 The library must be compiled for the Itanium ABI (GCC and Clang), and the compiler in `$CXX` must use
 the same C++ library as `kpp`.
@@ -447,7 +463,7 @@ Or add the files of `src` (without `main.cpp` and `cli`) to your project.
 The source becomes a tree, and the tree becomes the bytecode of a virtual machine with registers.
 Each variable of a function is a register, so nothing is searched by name while it runs; only the
 variables of a file or namespace are. Numbers, booleans and null are stored in the value itself,
-without allocating memory.
+without allocating memory. `kpp bytecode file.kpp` shows the instructions.
 
 Functions call each other without using the stack of C, so recursion can go up to 200,000 calls.
 
@@ -458,12 +474,15 @@ Functions call each other without using the stack of C, so recursion can go up t
 | `src/vm.cpp` | runs the bytecode |
 | `src/interpreter.cpp`, `src/object.cpp` | members, operators, structs, modules |
 | `src/ffi` | C, C++ and Objective-C |
+| `src/cli` | the `kpp` command |
 
 ## Platforms
 
 C can be called in x86-64 and ARM64, in Linux, Android and Apple systems. No memory is made
 executable at runtime, so callbacks work where that's forbidden. In other processors the language
 works, but without calling C.
+
+Programs made by `kpp build` don't include the C libraries they use.
 
 ## Status
 

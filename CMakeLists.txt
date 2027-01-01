@@ -97,6 +97,11 @@ endif()
 # executable. It exports the C API, so C libraries loaded by a program can use kpp.h
 add_executable(kpp
     src/main.cpp
+    src/cli/bindgen.cpp
+    src/cli/build.cpp
+    src/cli/format.cpp
+    src/cli/repl.cpp
+    src/cli/test.cpp
     $<TARGET_OBJECTS:kpp_objects>)
 target_include_directories(kpp PRIVATE include)
 target_link_libraries(kpp PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
