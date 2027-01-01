@@ -834,6 +834,26 @@ object_ref interpreter::resolve(symbol name)
     return nullptr;
 }
 
+obj::type_object *interpreter::resolve_type(std::string const &path)
+{
+    auto end = path.find("::");
+    auto found = resolve(path.substr(0, end));
+    while (found && end != std::string::npos)
+    {
+        auto const start = end + 2;
+        end = path.find("::", start);
+        symbol const name{path.substr(start, end == std::string::npos ? end : end - start)};
+        if (auto *type = as<obj::type_object>(found))
+        {
+            auto *v = type->find_static(name);
+            found = v ? *v : nullptr;
+        }
+        else
+            found = found->get_property(name);
+    }
+    return found ? as<obj::type_object>(found) : nullptr;
+}
+
 /** `let x: int[4]` starts with zeros, like a static variable in C */
 static object_ref zero_value(ffi::ctype_ref const &type)
 {
@@ -855,8 +875,7 @@ void interpreter::visit(ast::var_decl_expr const &expr)
     else
     {
         auto text = annotation_text(expr.type);
-        auto named = resolve(text);
-        auto *type = named ? as<obj::type_object>(named) : nullptr;
+        auto *type = resolve_type(text);
         if (type && type->layout)
             value = instantiate(type, {});
         else if (type && !ffi::builtin(text))
@@ -1925,7 +1944,11 @@ void interpreter::visit(ast::struct_expr const &expr)
 
         ffi::ctype_ref ctype;
         if (var.type)
-            ctype = field_type(annotation_text(var.type), expr.is_extern);
+        {
+            auto const text = annotation_text(var.type);
+            auto *named = text.find("::") != std::string::npos ? resolve_type(text) : nullptr;
+            ctype = named && named->layout ? named->layout : field_type(text, expr.is_extern);
+        }
         else if (expr.is_extern)
             panic("the field {} of an extern struct needs a type", field_name);
         if (ctype)

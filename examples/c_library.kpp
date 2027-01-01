@@ -4,23 +4,23 @@ let time = @cinclude("time.h")
 
 c::printf("%s has %d letters\n", "Kilate", 6)
 
-// structs of C, given by address
+// a C function that returns a pointer to a struct
 let now = time::time(null)
-let date = pointer::alloc("struct tm")
-time::localtime_r(&now, date)
-println("year", date.tm_year + 1900)
+println("year", time::localtime(&now).tm_year + 1900)
+
+// or a struct of ours, filled by C
+let date: time::tm
+time::localtime_r(&now, &date)
+println("month", date.tm_mon + 1)
 
 // without the header (or a C compiler), with the declarations
 let libc = @cdef("c", "
   void qsort(void *base, size_t count, size_t size, int (*compare)(const int *, const int *));
 ")
-let numbers = pointer::alloc("int", 5)
-for i, v in [5, 1, 4, 2, 3]
-  numbers[i] = v
-end
-
-// a function of the language is a C function pointer
-libc::qsort(numbers, 5, sizeof("int"), work(a, b)
+// arrays are given to C and come back changed,
+// and a function of the language is a C function pointer
+let numbers = [5, 1, 4, 2, 3]
+libc::qsort(numbers, numbers.size(), sizeof("int"), work(a, b)
   a[0] - b[0]
 end)
-println(numbers.to_array(5))
+println(numbers)

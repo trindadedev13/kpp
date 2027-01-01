@@ -64,6 +64,21 @@ let q = 0
 let r = 0
 c::divide(17, 5, &q, &r)
 assert_eq([q, r], [3, 2])
+let time_h = @cinclude("time.h")
+let zero = 86400L * 365
+let date: time_h::tm
+time_h::gmtime_r(&zero, &date)
+assert_eq(date.tm_year, 71)
+assert_eq(time_h::gmtime(&zero).tm_year, 71)
+struct event
+  let when: time_h::tm
+  let id: int
+end
+let party = event::new()
+time_h::gmtime_r(&zero, &party.when)
+assert_eq(party.when.tm_year, 71)
+assert(sizeof("event") > sizeof("tm"))
+
 let buf = pointer::alloc("int", 4)
 c::fill(buf, 4, 2)
 assert_eq(buf.to_array(4), [2, 2, 2, 2])

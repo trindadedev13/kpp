@@ -266,6 +266,17 @@ The fields of the parent come first, so a pointer to the child is a valid pointe
 `@extern struct` and `@extern union` are only memory: every field needs a type, and `new` receives all
 of them.
 
+Structs from a header are types too:
+
+```kpp
+let time = @cinclude("time.h")
+let now = time::time(null)
+
+let date: time::tm                  // or time::tm::new()
+time::localtime_r(&now, &date)
+println(date.tm_year + 1900)
+```
+
 ### Pointers and callbacks
 
 ```kpp

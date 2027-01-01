@@ -196,6 +196,8 @@ private:
     object_ref find_member(object_ref const &o, symbol name);
     object_ref static_member(object_ref const &o, symbol name);
     object_ref resolve(symbol name);
+    /** the struct that an annotation like `time::tm` refers to, or null */
+    obj::type_object *resolve_type(std::string const &path);
     object_ref make_reference(ast::expr const &target);
     bool dispatch_call(object_ref const &o, symbol name, args_t &args, object_ref &result);
 
