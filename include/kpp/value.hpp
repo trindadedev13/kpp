@@ -49,6 +49,7 @@ enum class object_kind : std::uint8_t
     objc,
     boxed, // only seen by C, see kpp.h
     owner, // keeps something of C++ alive
+    cell,  // a variable shared between functions, see bytecode.hpp
 };
 
 /** the reference count, separated so values can be copied without knowing what an object is */
@@ -101,13 +102,15 @@ struct object_ref
     }
     /** another reference */
     explicit object_ref(object *o);
+    /** takes the reference that `o` was created with */
+    static object_ref adopt(object *o);
 
     object_ref(object_ref const &other)
         : m_data{other.m_data},
           m_kind{other.m_kind}
     {
         if (is_object())
-            m_data.object->retain();
+            counted()->retain();
     }
     object_ref(object_ref &&other) noexcept
         : m_data{other.m_data},
@@ -134,7 +137,7 @@ struct object_ref
     ~object_ref()
     {
         if (is_object())
-            m_data.object->release();
+            counted()->release();
     }
 
     static object_ref null()
@@ -251,6 +254,14 @@ private:
     static bool is_object(object_kind kind)
     {
         return kind >= object_kind::string;
+    }
+
+    /** only when is_object(), which GCC can't always see */
+    object_base *counted() const
+    {
+        if (!m_data.object)
+            __builtin_unreachable();
+        return m_data.object;
     }
 
     data m_data{};

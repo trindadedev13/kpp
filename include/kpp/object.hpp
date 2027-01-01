@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <climits>
 #include <concepts>
 #include <cstddef>
@@ -30,6 +31,10 @@ namespace kpp
 {
 
 struct interpreter;
+namespace bytecode
+{
+struct code;
+}
 
 namespace obj
 {
@@ -93,6 +98,10 @@ inline object_ref::object_ref(object *o)
     if (o)
         o->retain();
 }
+inline object_ref object_ref::adopt(object *o)
+{
+    return {{.object = o}, o->kind()};
+}
 inline object *object_ref::get() const
 {
     return is_object() ? static_cast<object *>(m_data.object) : nullptr;
@@ -102,9 +111,52 @@ inline object &object_ref::operator*() const
     return *static_cast<object *>(m_data.object);
 }
 
-/** Variables of a block, function or module. The parent is where the code was written, not where
- *  it was called from. */
-struct scope
+/** changes when something that was found by name may not be there anymore */
+inline std::atomic<std::uint64_t> names_version = 1;
+
+/** variables found by name. Their address only changes together with names_version */
+struct variables
+{
+    object_ref *find(symbol name)
+    {
+        return m_values.find(name);
+    }
+    void set(symbol name, object_ref value)
+    {
+        /** the old value is destroyed after the new one is already there */
+        if (auto *v = m_values.find(name))
+        {
+            *v = std::move(value);
+            return;
+        }
+        m_values.set(name, std::move(value));
+        names_version++;
+    }
+    void clear()
+    {
+        auto old = std::exchange(m_values, {});
+        names_version++;
+    }
+    std::size_t size() const
+    {
+        return m_values.size();
+    }
+    auto begin() const
+    {
+        return m_values.begin();
+    }
+    auto end() const
+    {
+        return m_values.end();
+    }
+
+private:
+    symbol_map<object_ref> m_values;
+};
+
+/** The names of a module or namespace. The parent is where the code was written, not where it was
+ *  called from. The variables of functions aren't here, they have registers. */
+struct scope : std::enable_shared_from_this<scope>
 {
     explicit scope(std::shared_ptr<scope> parent_ = nullptr)
         : parent{std::move(parent_)},
@@ -112,7 +164,13 @@ struct scope
     {
     }
 
-    symbol_map<object_ref> values;
+    ~scope()
+    {
+        names_version++;
+    }
+    scope(scope const &) = delete;
+
+    variables values;
     std::shared_ptr<scope> parent;
     obj::module_object *module;
 
@@ -135,8 +193,15 @@ struct function
     std::string name;
 
     /** language */
+    bytecode::code const *code = nullptr;
+    /** null for the ones that the compiler creates, such as the default value of a field */
     ast::function_expr const *expr = nullptr;
+    /** the module or namespace where it is */
     scope_ref env;
+    /** variables of the outer functions, as bytecode::cell */
+    args_t captures;
+    /** for the types of `expr` that are computed by a block: parameter -> function */
+    std::vector<std::pair<std::size_t, object_ref>> types;
 
     /** native */
     native_fn native;
@@ -163,6 +228,11 @@ struct ref
     }
     explicit ref(T *o)
         : m_ref{o}
+    {
+    }
+    /** it must be a T */
+    explicit ref(object_ref o)
+        : m_ref{std::move(o)}
     {
     }
     T *get() const
@@ -197,10 +267,7 @@ private:
 template <std::derived_from<object> T, typename... Args>
 ref<T> make_object(Args &&...args)
 {
-    auto *o = new T(std::forward<Args>(args)...);
-    ref<T> out{o};
-    o->release(); // the one it was created with
-    return out;
+    return ref<T>{object_ref::adopt(new T(std::forward<Args>(args)...))};
 }
 
 /** the object as a T, or nullptr if it isn't one */
@@ -229,18 +296,27 @@ struct type_object : object
     /** only for C++ classes with more than one base */
     std::vector<type_object *> extra_bases;
 
-    symbol_map<object_ref> methods; // function_object
-    symbol_map<object_ref> static_properties;
+    /** function_object */
+    struct method_table : symbol_map<object_ref>
+    {
+        void set(symbol name, object_ref value)
+        {
+            symbol_map::set(name, std::move(value));
+            names_version++;
+        }
+    } methods;
+    variables static_properties;
 
     struct field
     {
         symbol name;
-        ast::expr const *default_value; // may be null
-        bool in_memory;                 // it's part of the C layout
+        bool in_memory; // it's part of the C layout
+        /** nothing when it has no default */
+        object_ref default_value;
+        /** the default is a function that creates it, so each instance has its own */
+        bool computed = false;
     };
     std::vector<field> fields;
-    /** where the default values of the fields are evaluated */
-    scope_ref env;
 
     /** how it's stored in memory, null when there are no typed fields */
     ffi::ctype_ref layout;
@@ -346,14 +422,12 @@ private:
 struct block_object : object
 {
     static constexpr auto object_kind_value = object_kind::block;
-    block_object(ast::block_expr const *block_, scope_ref env_)
+    explicit block_object(kpp::function fn_)
         : object{object_kind_value, types().block},
-          block{block_},
-          env{std::move(env_)}
+          fn{std::move(fn_)}
     {
     }
-    ast::block_expr const *block;
-    scope_ref env;
+    kpp::function fn;
 };
 
 struct function_object : object

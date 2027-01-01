@@ -137,5 +137,7 @@ bool set_dynamic_field(obj::struct_object &self, std::string const &name, object
 
 /** calls `step` with each element, until it returns false. Returns false if `o` isn't from C++ */
 bool iterate(interpreter &in, object_ref const &o, std::function<bool(object_ref)> const &step);
+/** the same, but each call returns the next value, or nothing in the end */
+std::function<object_ref()> make_iterator(interpreter &in, object_ref const &o);
 
 } // namespace kpp::ffi

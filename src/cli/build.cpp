@@ -156,7 +156,9 @@ int command_build(arguments const &args)
     {
         auto const path = pending.front();
         pending.pop_front();
-        auto const &program = in.load(read_source(path), path);
+        file_data source{path, read_source(path)};
+        lexer{}.tokenize(&source);
+        auto const program = parser{}.parse(source);
         std::vector<std::string> imports;
         for (auto const &e : program.body)
             find_imports(*e, imports);

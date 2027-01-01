@@ -452,6 +452,24 @@ int n = k.eval<int>("add(1, 2)");
 Link with `libkpp.a` or `libkpp.so`; the only dependencies are the C++ library, threads and dlopen.
 Or add the files of `src` (without `main.cpp` and `cli`) to your project.
 
+## How it works
+
+The source becomes a tree, and the tree becomes the bytecode of a virtual machine with registers.
+Each variable of a function is a register, so nothing is searched by name while it runs; only the
+variables of a file or namespace are. Numbers, booleans and null are stored in the value itself,
+without allocating memory. `kpp bytecode file.kpp` shows the instructions.
+
+Functions call each other without using the stack of C, so recursion can go up to 200,000 calls.
+
+| File | |
+|---|---|
+| `src/lexer.cpp`, `src/parser.cpp` | source to tree |
+| `src/compiler.cpp` | tree to bytecode |
+| `src/vm.cpp` | runs the bytecode |
+| `src/interpreter.cpp`, `src/object.cpp` | members, operators, structs, modules |
+| `src/ffi` | C, C++ and Objective-C |
+| `src/cli` | the `kpp` command |
+
 ## Platforms
 
 C can be called in x86-64 and ARM64, in Linux, Android and Apple systems. No memory is made

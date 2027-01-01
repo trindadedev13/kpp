@@ -27,6 +27,7 @@ set(KPP_SOURCES
     src/builtins/pointers.cpp
     src/builtins/strings.cpp
     src/c_api.cpp
+    src/compiler.cpp
     src/directives.cpp
     src/ffi/abi.cpp
     src/ffi/class_layout.cpp
@@ -44,6 +45,7 @@ set(KPP_SOURCES
     src/object.cpp
     src/parser.cpp
     src/token.cpp
+    src/vm.cpp
 )
 
 # compiled once, used by the libraries and by the executable. Nothing else is needed: the only

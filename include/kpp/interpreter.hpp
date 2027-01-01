@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "kpp/ast.hpp"
+#include "kpp/bytecode.hpp"
 #include "kpp/error.hpp"
 #include "kpp/object.hpp"
 
@@ -31,7 +32,7 @@ struct declarations;
  *
  *  Only one thread runs code of the language at a time, but the lock is released while C functions
  *  are running, so callbacks can come from any thread. Everything public takes the lock. */
-struct interpreter final : private ast::expr_visitor
+struct interpreter final
 {
     interpreter();
     ~interpreter();
@@ -89,8 +90,8 @@ struct interpreter final : private ast::expr_visitor
     /** errno after the last C function */
     int last_errno = 0;
 
-    /** reads and parses, keeping the AST alive */
-    ast::program const &load(std::string const &source, std::string const &name);
+    /** parses and compiles. The result lives as much as the interpreter */
+    bytecode::code const &load(std::string const &source, std::string const &name);
 
     /** ---- for the bridges with other languages ---- */
 
@@ -139,14 +140,15 @@ struct interpreter final : private ast::expr_visitor
     /** registers a type so it can be found by name anywhere */
     void define_type(std::string const &name, obj::type_object *type);
 
-    /** the type written in an annotation */
-    std::string annotation_text(ast::type_annotation const &type);
+    /** the C type of a parameter, or of the return when `index` is the number of parameters */
+    std::string annotation_text(function const &fn, std::size_t index);
     std::shared_ptr<ffi::signature> annotated_signature(function const &fn);
 
 private:
     friend struct lock;
     friend struct unlock;
 
+    /** how a block that was called ended */
     enum class flow
     {
         none,
@@ -157,39 +159,117 @@ private:
 
     struct frame
     {
-        std::string const *name;
-        source_pos const *call_site;
+        /** null for the code of a file */
+        std::string const *name = nullptr;
+        /** null for native functions */
+        bytecode::code const *code = nullptr;
+        /** the next instruction */
+        bytecode::instruction const *next = nullptr;
+        object_ref *registers = nullptr;
+        /** the end of the registers of this frame */
+        object_ref *top = nullptr;
+        /** the piece of the stack where they are */
+        std::size_t chunk = 0;
+        object_ref const *captures = nullptr;
+        /** where names are searched: a namespace that is open, or the scope of the function */
+        scope *env = nullptr;
+        scope *own_env = nullptr;
+        object_ref callee{};
+        /** who called receives the result here */
+        std::uint16_t result = 0;
+        /** it was called by C++ */
+        bool entry = false;
+    };
+
+    /** The registers of all the functions that are running. They never move */
+    struct value_stack
+    {
+        struct chunk
+        {
+            std::unique_ptr<object_ref[]> values;
+            std::size_t size = 0;
+
+            object_ref *end() const
+            {
+                return values.get() + size;
+            }
+        };
+        std::vector<chunk> chunks;
+
+        /** the first registers of a chunk with space for `count`, after the chunk `i` */
+        object_ref *grow(std::size_t &i, std::size_t count);
     };
 
     /** what changes while running; each thread has its own */
     struct state
     {
-        scope_ref scope;
-        source_pos const *pos = nullptr;
         std::vector<frame> frames;
+        value_stack stack;
         flow control = flow::none;
     };
 
     state m_state;
-    object_ref m_result;
 
     scope_ref m_builtins;
     obj::ref<obj::module_object> m_main;
     std::unordered_map<std::string, obj::ref<obj::module_object>> m_modules;
-    std::vector<std::unique_ptr<ast::program>> m_programs;
+    struct loaded_program
+    {
+        ast::program tree;
+        std::unique_ptr<bytecode::code> code;
+    };
+    std::vector<std::unique_ptr<loaded_program>> m_programs;
     std::unordered_map<std::string, obj::type_object *> m_types;
     std::vector<object const *> m_printing;
+    /** reused by the calls to native functions */
+    std::vector<args_t> m_free_args;
 
     static void describe_error(script_error &error);
 
-    object_ref eval(ast::expr const &expr);
-    object_ref run_program(ast::program const &program, scope_ref scope);
-    object_ref run_block(ast::block_expr const &block);
-    object_ref run_in(scope_ref scope, ast::block_expr const &block);
-    /** false when break or return was used inside */
-    bool eval_args(ast::exprs const &exprs, args_t &out);
-    object_ref call_written(function const &fn, object_ref const &self, args_t args);
+    /**** vm.cpp ****/
+
+    object_ref run_program(bytecode::code const &program, scope &env);
+    object_ref run_function(object_ref const &callee, object_ref const &self, args_t args);
+    /** opens the frame of a function whose arguments are in the stack, after one free register */
+    void enter(object_ref callee, object_ref self, object_ref *args, std::size_t count, std::size_t chunk);
+    object_ref call_native(object_ref const &callee, object_ref const &self, args_t const &args);
+    /** runs until the last frame returns */
+    object_ref run();
+    object_ref run_frames(std::size_t depth);
+    bool handle_error(std::size_t depth, script_error const &error);
+    void close_frame();
+    object_ref *free_registers(std::size_t count, std::size_t &chunk);
     void check_stack() const;
+
+    frame *current_frame();
+    /** where names are searched. Null when nothing is running */
+    scope *current_scope();
+    /** a variable of the function that is running, or a global */
+    object_ref find_variable(symbol name);
+
+    object_ref make_closure(bytecode::code const &code, frame const &f);
+    /** a struct while it's being defined */
+    struct struct_builder
+    {
+        ast::struct_expr const &expr;
+        std::string name;
+        obj::type_object *base = obj::types().object;
+        obj::type_object *type = nullptr;
+        /** it only adds methods to a built-in type */
+        bool extends = false;
+        /** the memory, when some field has a type */
+        ffi::ctype_ref layout{};
+        /** the type that had this name before */
+        ffi::ctype_ref previous{};
+
+        void publish(ffi::ctype_ref const &t) const;
+    };
+    std::shared_ptr<struct_builder>
+    begin_struct(ast::struct_expr const &expr, std::string name, object_ref const &base);
+    void add_field(struct_builder &b, std::string const &name, object_ref const &type);
+    object_ref end_struct(struct_builder &b);
+
+    /**** interpreter.cpp ****/
 
     object_ref construct(obj::type_object *type);
     void init_fields(object_ref const &ins, obj::type_object *type);
@@ -200,53 +280,35 @@ private:
     obj::type_object *resolve_type(std::string const &path);
     /** the types given to a template, with the names that C++ knows */
     std::string template_args(std::string const &text);
-    object_ref make_reference(ast::expr const &target);
+    /** the type or variable, for a type written in the code */
+    std::string annotation_text(std::string const &type);
+    object_ref zero_value(std::string const &type);
+    object_ref template_member(object_ref const &o, symbol name, std::string const &args, bool is_member);
+    void set_static(object_ref const &o, symbol name, object_ref value);
+    object_ref find_super(object_ref const &self, object_ref const &type, symbol name);
+    object_ref negate(object_ref const &v);
+    object_ref bit_not(object_ref const &v);
+    object_ref reference_to_member(object_ref const &o, symbol name);
+    object_ref reference_to_index(object_ref const &o, object_ref const &index);
+    /** what `o.name()` calls. `self` is the instance, when it's a method */
+    object_ref find_callee(object_ref const &o, symbol name, object_ref &self, bool &is_method);
     bool dispatch_call(object_ref const &o, symbol name, args_t &args, object_ref &result);
 
     object_ref run_module(obj::ref<obj::module_object> const &module, std::string const &source);
     object_ref import_module(std::string const &name);
-    std::vector<std::filesystem::path> library_dirs() const;
+    std::vector<std::filesystem::path> library_dirs();
     object_ref bind_declarations(ffi::declarations const &decls,
                                  std::string const &library,
                                  std::string const &name);
-    std::string directive_text(ast::expr const &e);
-    object_ref directive_extern(ast::directive_expr const &expr);
-    object_ref directive_declarations(ast::directive_expr const &expr);
-    object_ref directive_include(ast::directive_expr const &expr);
-
-    void visit(ast::literal_expr<std::string> const &) override;
-    void visit(ast::literal_expr<int> const &) override;
-    void visit(ast::literal_expr<long> const &) override;
-    void visit(ast::literal_expr<double> const &) override;
-    void visit(ast::literal_expr<bool> const &) override;
-    void visit(ast::literal_expr<std::nullptr_t> const &) override;
-    void visit(ast::block_expr const &) override;
-    void visit(ast::function_expr const &) override;
-    void visit(ast::call_expr const &) override;
-    void visit(ast::var_decl_expr const &) override;
-    void visit(ast::return_expr const &) override;
-    void visit(ast::loop_control_expr const &) override;
-    void visit(ast::binary_expr const &) override;
-    void visit(ast::logical_expr const &) override;
-    void visit(ast::assignment_expr const &) override;
-    void visit(ast::identifier_expr const &) override;
-    void visit(ast::member_access_expr const &) override;
-    void visit(ast::namespace_access_expr const &) override;
-    void visit(ast::namespace_expr const &) override;
-    void visit(ast::struct_expr const &) override;
-    void visit(ast::conditional_expr const &) override;
-    void visit(ast::for_expr const &) override;
-    void visit(ast::try_expr const &) override;
-    void visit(ast::throw_expr const &) override;
-    void visit(ast::super_expr const &) override;
-    void visit(ast::unary_expr const &) override;
-    void visit(ast::range_expr const &) override;
-    void visit(ast::array_expr const &) override;
-    void visit(ast::map_expr const &) override;
-    void visit(ast::index_access_expr const &) override;
-    void visit(ast::template_expr const &) override;
-    void visit(ast::directive_expr const &) override;
+    /** the names were already changed to text */
+    object_ref run_directive(ast::directive_expr const &expr, args_t args);
+    object_ref directive_extern(ast::directive_expr const &expr, args_t const &args);
+    object_ref directive_declarations(ast::directive_expr const &expr, args_t const &args);
+    object_ref directive_include(ast::directive_expr const &expr, args_t const &args);
 };
+
+/** *p when p points to a struct, otherwise the object itself */
+object_ref see_through(object_ref const &o);
 
 /** methods of the built-in types, and the functions available everywhere */
 void register_builtins(interpreter &in);

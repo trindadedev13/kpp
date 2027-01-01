@@ -18,23 +18,11 @@ namespace kpp
 using obj::as;
 namespace fs = std::filesystem;
 
-/** names can be written without quotes, uchar, or computed by a block */
-std::string interpreter::directive_text(ast::expr const &e)
-{
-    if (auto *id = dynamic_cast<ast::identifier_expr const *>(&e))
-    {
-        auto *v = m_state.scope->find(id->name);
-        return v && (*v)->kind() == object_kind::string ? (*v)->to_str() : id->name.str();
-    }
-    if (auto *block = dynamic_cast<ast::block_expr const *>(&e))
-        return to_string(run_in(std::make_shared<scope>(m_state.scope), *block));
-    return to_string(eval(e));
-}
-
-std::vector<fs::path> interpreter::library_dirs() const
+std::vector<fs::path> interpreter::library_dirs()
 {
     std::vector<fs::path> dirs;
-    auto const *module = m_state.scope ? m_state.scope->module : nullptr;
+    auto const *names = current_scope();
+    auto const *module = names ? names->module : nullptr;
     auto const &path = module && module->path[0] != '<' ? module->path : m_main->path;
     if (!path.empty() && path[0] != '<')
         dirs.push_back(fs::absolute(fs::path{path}).parent_path());
@@ -43,68 +31,66 @@ std::vector<fs::path> interpreter::library_dirs() const
     return dirs;
 }
 
-/** the arguments of a directive, by label or position */
+/** the arguments of a directive, by label or position. The names were already changed to text */
 struct directive_args
 {
-    directive_args(ast::directive_expr const &expr, std::vector<std::string> const &names)
+    directive_args(ast::directive_expr const &expr,
+                   args_t const &given,
+                   std::vector<std::string> const &names)
+        : values(names.size())
     {
         std::size_t next = 0;
-        std::vector<ast::expr const *> found(names.size(), nullptr);
-        for (auto const &a : expr.args)
+        for (std::size_t i = 0; i < expr.args.size(); ++i)
         {
-            if (!a.label.empty())
+            auto const &label = expr.args[i].label;
+            if (!label.empty())
             {
-                auto it = std::find(names.begin(), names.end(), a.label);
+                auto it = std::find(names.begin(), names.end(), label);
                 if (it == names.end())
-                    panic("@{} has no argument named {}", expr.name, a.label);
-                found[static_cast<std::size_t>(it - names.begin())] = a.value.get();
+                    panic("@{} has no argument named {}", expr.name, label);
+                values[static_cast<std::size_t>(it - names.begin())] = given[i];
                 continue;
             }
-            while (next < found.size() && found[next])
+            while (next < values.size() && values[next])
                 next++;
-            if (next < found.size())
-                found[next] = a.value.get();
+            if (next < values.size())
+                values[next] = given[i];
             else
-                rest.push_back(a.value.get());
+                rest.push_back(given[i]);
         }
-        values = std::move(found);
     }
-    std::vector<ast::expr const *> values;
-    std::vector<ast::expr const *> rest;
+
+    std::string text(std::size_t i) const
+    {
+        return values[i] ? values[i]->to_str() : "";
+    }
+
+    args_t values;
+    args_t rest;
 };
 
-object_ref interpreter::directive_extern(ast::directive_expr const &expr)
+object_ref interpreter::directive_extern(ast::directive_expr const &expr, args_t const &given)
 {
-    directive_args args{expr, {"name", "ret", "lib", "params"}};
+    directive_args args{expr, given, {"name", "ret", "lib", "params"}};
     if (!args.values[0] || !args.values[1] || !args.values[2])
         panic("\"@extern\" expects the following values: @extern(name, ret, lib, ...params)");
-    auto const name = directive_text(*args.values[0]);
-    auto const ret = directive_text(*args.values[1]);
-    auto const lib_name = directive_text(*args.values[2]);
+    auto const name = args.text(0);
+    auto const ret = args.text(1);
+    auto const lib_name = args.text(2);
 
     /** the parameters can be in an array, or just be the remaining arguments */
     std::vector<std::string> params;
-    auto add = [&](ast::expr const *e)
+    auto add = [&](object_ref const &v)
     {
-        if (auto *list = dynamic_cast<ast::array_expr const *>(e))
-            for (auto const &v : list->values)
-                params.push_back(directive_text(*v));
-        else if (e)
-        {
-            /** a variable with an array */
-            auto *id = dynamic_cast<ast::identifier_expr const *>(e);
-            auto *v = id ? m_state.scope->find(id->name) : nullptr;
-            if (auto *list = v ? as<obj::array_object>(*v) : nullptr)
-                for (auto const &p : list->values)
-                    params.push_back(to_string(p));
-            else
-                params.push_back(directive_text(*e));
-        }
+        if (auto *list = as<obj::array_object>(v))
+            for (auto const &p : list->values)
+                params.push_back(to_string(p));
+        else if (v)
+            params.push_back(v->to_str());
     };
     add(args.values[3]);
-    for (auto const *e : args.rest)
-        add(e);
-    m_state.pos = &expr.pos;
+    for (auto const &v : args.rest)
+        add(v);
 
     auto lib = ffi::library::load(lib_name, library_dirs());
     ffi::cpp_function fn;
@@ -115,9 +101,7 @@ object_ref interpreter::directive_extern(ast::directive_expr const &expr)
     if (!fn.address)
         panic("no sym found for {} from {}", name, lib_name);
 
-    auto o = ffi::make_c_function(std::move(fn), lib);
-    m_state.scope->values.set(name, o);
-    return o;
+    return ffi::make_c_function(std::move(fn), lib);
 }
 
 static object_ref constant_to_object(ffi::const_value const &v)
@@ -285,15 +269,14 @@ object_ref interpreter::bind_declarations(ffi::declarations const &decls,
     return root;
 }
 
-object_ref interpreter::directive_declarations(ast::directive_expr const &expr)
+object_ref interpreter::directive_declarations(ast::directive_expr const &expr, args_t const &given)
 {
-    directive_args args{expr, {"lib", "source"}};
+    directive_args args{expr, given, {"lib", "source"}};
     if (!args.values[0] || !args.rest.empty())
         panic("use @{0}(\"library\", \"declarations\"), or @{0}(\"declarations\")", expr.name);
     /** without a library, the symbols come from the program itself */
-    auto first = directive_text(*args.values[0]);
-    auto source = args.values[1] ? directive_text(*args.values[1]) : std::exchange(first, "");
-    m_state.pos = &expr.pos;
+    auto first = args.text(0);
+    auto source = args.values[1] ? args.text(1) : std::exchange(first, "");
     bool const cpp = expr.name == "cppdef";
     if (cpp && source.find("#include") != std::string::npos)
         return bind_declarations(
@@ -312,24 +295,23 @@ object_ref interpreter::directive_declarations(ast::directive_expr const &expr)
     return bind_declarations(decls, first, first.empty() ? expr.name : first);
 }
 
-object_ref interpreter::directive_include(ast::directive_expr const &expr)
+object_ref interpreter::directive_include(ast::directive_expr const &expr, args_t const &given)
 {
-    directive_args args{expr, {"header", "lib", "flags"}};
+    directive_args args{expr, given, {"header", "lib", "flags"}};
     if (!args.values[0])
         panic("use @cinclude(\"header.h\", \"library\")");
-    auto const header = directive_text(*args.values[0]);
-    auto const lib = args.values[1] ? directive_text(*args.values[1]) : std::string{};
+    auto const header = args.text(0);
+    auto const lib = args.text(1);
     std::vector<std::string> flags;
     if (args.values[2])
     {
-        auto v = eval(*args.values[2]);
+        auto const &v = args.values[2];
         if (auto *list = as<obj::array_object>(v))
             for (auto const &f : list->values)
                 flags.push_back(to_string(f));
         else
             flags.push_back(to_string(v));
     }
-    m_state.pos = &expr.pos;
     return bind_declarations(
         ffi::read_header(header, flags, library_dirs()), lib, fs::path{header}.stem().string());
 }
@@ -438,34 +420,27 @@ ffi::declarations ffi::read_source(std::string const &source,
     return read_code(source, true, std::move(all), "the code");
 }
 
-void interpreter::visit(ast::directive_expr const &expr)
+object_ref interpreter::run_directive(ast::directive_expr const &expr, args_t given)
 {
     if (expr.name == "extern")
-        m_result = directive_extern(expr);
-    else if (expr.name == "cinclude")
-        m_result = directive_include(expr);
-    else if (expr.name == "cdef" || expr.name == "cppdef")
-        m_result = directive_declarations(expr);
-    else if (expr.name == "import")
+        return directive_extern(expr, given);
+    if (expr.name == "cinclude")
+        return directive_include(expr, given);
+    if (expr.name == "cdef" || expr.name == "cppdef")
+        return directive_declarations(expr, given);
+    if (expr.name == "import")
     {
-        directive_args args{expr, {"name"}};
+        directive_args args{expr, given, {"name"}};
         if (!args.values[0] || !args.rest.empty())
             panic("use @import(\"module\")");
-        auto const name = directive_text(*args.values[0]);
-        m_state.pos = &expr.pos;
-        m_result = import_module(name);
+        return import_module(args.text(0));
     }
-    else
-    {
-        directive_args args{expr, {"name", "lib"}};
-        if (!args.values[0])
-            panic("use @objc(\"ClassName\", \"library\")");
-        auto const name = directive_text(*args.values[0]);
-        if (args.values[1])
-            ffi::library::load(directive_text(*args.values[1]), library_dirs());
-        m_state.pos = &expr.pos;
-        m_result = objc::find_class(name)->self_ref();
-    }
+    directive_args args{expr, given, {"name", "lib"}};
+    if (!args.values[0])
+        panic("use @objc(\"ClassName\", \"library\")");
+    if (args.values[1])
+        ffi::library::load(args.text(1), library_dirs());
+    return objc::find_class(args.text(0))->self_ref();
 }
 
 } // namespace kpp

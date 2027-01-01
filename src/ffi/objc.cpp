@@ -679,13 +679,13 @@ void register_subclass(interpreter &in, obj::type_object *type)
         {
             sig = std::make_shared<signature>();
             auto const &expr = *fn->fn.expr;
-            auto type_of = [&](ast::type_annotation const &t)
+            auto type_of = [&](ast::type_annotation const &t, std::size_t index)
             {
-                return t ? ffi::parse_type(in.annotation_text(t)) : builtin("id");
+                return t ? ffi::parse_type(in.annotation_text(fn->fn, index)) : builtin("id");
             };
-            sig->ret = type_of(expr.ret_type);
+            sig->ret = type_of(expr.ret_type, expr.params.size());
             for (std::size_t i = 1; i < expr.params.size(); ++i)
-                sig->params.push_back(type_of(expr.params[i].type));
+                sig->params.push_back(type_of(expr.params[i].type, i));
             encoding = encode(*sig->ret) + "@:";
             for (auto const &p : sig->params)
                 encoding += encode(*p);

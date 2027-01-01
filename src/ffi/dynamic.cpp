@@ -797,25 +797,41 @@ object_ref apply_template(object_ref const &o, std::string const &args)
 
 /** ---- for ---- */
 
-bool iterate(interpreter &in, object_ref const &o, std::function<bool(object_ref)> const &step)
+std::function<object_ref()> make_iterator(interpreter &in, object_ref const &o)
 {
     auto *s = as<obj::struct_object>(o);
     if (!s || !s->layout || !s->layout->cls || !s->layout->cls->unit)
-        return false;
-    bool const dynamic = s->layout->cls->dynamic;
-    if (!dynamic && !s->type()->find_method("begin"))
-        return false;
-    auto &unit = *s->layout->cls->unit;
+        return nullptr;
+    if (!s->layout->cls->dynamic && !s->type()->find_method("begin"))
+        return nullptr;
     auto const range_type = "kpp_range<" + s->layout->name + ">";
-    auto range =
-        call_dynamic(in, unit, range_type + "($S)", s->layout->name + " &", s->data, o, {});
-    auto &r = static_cast<obj::struct_object &>(*range);
-    auto call = [&](char const *expr)
+    auto const range = call_dynamic(
+        in, *s->layout->cls->unit, range_type + "($S)", s->layout->name + " &", s->data, o, {});
+    return [&in, o, range, range_type, started = false]() mutable -> object_ref
     {
-        return call_dynamic(in, unit, expr, range_type + " &", r.data, o, {});
+        auto call = [&](char const *expr)
+        {
+            return call_dynamic(in,
+                                *static_cast<obj::struct_object &>(*o).layout->cls->unit,
+                                expr,
+                                range_type + " &",
+                                static_cast<obj::struct_object &>(*range).data,
+                                o,
+                                {});
+        };
+        if (std::exchange(started, true))
+            call("$S.step()");
+        return obj::is_true(call("$S.more()")) ? call("$S.get()") : nullptr;
     };
-    while (obj::is_true(call("$S.more()")) && step(call("$S.get()")))
-        call("$S.step()");
+}
+
+bool iterate(interpreter &in, object_ref const &o, std::function<bool(object_ref)> const &step)
+{
+    auto next = make_iterator(in, o);
+    if (!next)
+        return false;
+    for (auto v = next(); v && step(v); v = next())
+        ;
     return true;
 }
 

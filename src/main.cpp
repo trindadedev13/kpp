@@ -42,6 +42,7 @@ commands:
   bindgen <header.h> [--lib name] [-o file] [-I... -D...]
                                      declarations of a C library, to use without the header
   ast <file>                         show the syntax tree (also -d, --dump)
+  bytecode <file>                    show the instructions of the virtual machine
   tokens <file>                      show the tokens
   info                               version, platform and folders
   help, version                      also -h, --help, -v, --version
@@ -164,6 +165,18 @@ static int command_ast(arguments const &args)
     return 0;
 }
 
+static int command_bytecode(arguments const &args)
+{
+    need_files(args, "bytecode");
+    for (auto const &path : args)
+    {
+        auto const fd = tokenize(path);
+        auto const program = parser{}.parse(fd);
+        std::fputs(bytecode::disassemble(*bytecode::compile(program)).c_str(), stdout);
+    }
+    return 0;
+}
+
 static int command_tokens(arguments const &args)
 {
     need_files(args, "tokens");
@@ -182,7 +195,7 @@ static int command_check(arguments const &args)
             try
             {
                 auto const fd = tokenize(path.string());
-                parser{}.parse(fd);
+                bytecode::compile(parser{}.parse(fd));
             }
             catch (script_error const &e)
             {
@@ -321,6 +334,8 @@ static int dispatch(arguments args)
         return command_check(others);
     if (command == "ast" || command == "-d" || command == "--dump" || command == "-dump")
         return command_ast(others);
+    if (command == "bytecode")
+        return command_bytecode(others);
     if (command == "tokens")
         return command_tokens(others);
     if (command == "fmt")
