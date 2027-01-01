@@ -1,188 +1,384 @@
 # Kilate++
 
 **Kilate++** is a small interpreted programming language, the evolution of [Kilate](https://github.com/trindadedev13/kilate).
-It has a simple syntax, `do ... end` blocks, and direct access to C libraries.
+It has a simple syntax, blocks that end with `end` like in Ruby, inheritance, and direct access to C, C++ and Objective-C libraries.
 
 Source files use the `.kpp` extension.
 
+```kpp
+struct animal
+  let name = ""
+
+  work initialize(self, name)
+    self.name = name
+  end
+
+  work speak(self)
+    self.name + " makes a sound"
+  end
+end
+
+struct dog : animal
+  work speak(self)
+    super.speak() + ": woof!"
+  end
+end
+
+println(dog::new("Rex").speak())
+```
+
 ## Features
 
-- Variables
-- `if` / `else` (also works as an expression)
-- `while` loops
-- Structs with constructors and methods
-- Operator overloading
-- Calling C functions
-- Using C structs
-- Strings are automatically converted to pointers
-- Blocks with `do ... end` or `{ ... }`
+- Structs with constructors, inheritance, `super` and operator overloading
+- Functions with default and variable arguments, closures, `for`, `try` / `catch`
+- Arrays, maps, strings, modules and namespaces
+- C: functions, structs, unions, callbacks, variadic functions, global variables, headers
+- C++: classes, overloads, virtual methods (also overridden by your structs), `std::string`, exceptions
+- Objective-C: `objc_msgSend`, ARC, blocks, subclasses and delegates
+- C and C++ APIs to embed the language in other programs
+- No dependencies: the FFI is its own, there's no libffi
 
-## Variables
+## Build
+
+You need CMake and a C++23 compiler (GCC 13 or Clang 18, or newer).
+
+```sh
+make            # build in .build
+make tests
+make install
+```
+
+## Command line
+
+```sh
+kpp file.kpp a b            # run, `args` is ["a", "b"]
+kpp -e 'println(1 + 1)'
+kpp                         # interactive mode
+kpp check src               # syntax errors
+kpp test                    # *_test.kpp files, and their functions test_*
+kpp fmt src                 # indentation. It also removes the old `do`
+kpp new my_project
+kpp build main.kpp -o app   # an executable with the program and its modules
+kpp bindgen raylib.h --lib raylib -o raylib.kpp
+```
+
+`kpp help` shows everything.
+
+## Syntax
+
+### Variables
 
 ```kpp
 let name = "Kilate++"
 let age = 1
+let big = 10_000_000_000   // long
+let pi = 3.14
 let nothing = null
+age += 1
 ```
 
-## Blocks
+### Blocks
 
-Instead of `do ... end`, you can also use `{ ... }`. Both styles do the same thing.
-
-```kpp
-let i = 0
-
-while (i < 3)
-{
-  i = i + 1
-}
-```
+A block goes from the line break to `end`. There's no `do`, and parentheses are optional.
 
 ```kpp
-struct point
-{
-  let x = 0
+if age > 10
+  println("old")
+elsif age > 5
+  println("not so old")
+else
+  println("new")
+end
 
-  work initialize(self, x)
-  {
-    self.x = x
-  }
-}
+while age < 3
+  age += 1
+end
 
-let p = point::new(1)
-```
+for i in 0..3
+  println(i)
+end
 
-## If / else
-
-`if` can be used as an expression.
-
-```kpp
-let loud = true
-
-let volume = if (loud) {
-  10
-} else {
-  1
-}
-```
-
-> Use `{ ... }` for `if`/`else` expressions for now. The `do ... end` form still needs some fixes.
-
-## While
-
-```kpp
-let i = 0
-
-while (i < 3)
-do
-  i = i + 1
+for key, value in ["a": 1, "b": 2]
+  println(key, value)
 end
 ```
 
-## Structs
+In a single line, `then` separates the condition: `if x then y end`. `{ ... }` also works everywhere,
+and code with the old `do ... end` still runs (`kpp fmt` converts it).
 
-Structs are declared with `struct`, and methods with `work`.
-The first argument of a method is always the instance (`self`).
+Since line breaks matter, `(`, `[`, `-` and `&` in the beginning of a line start a new expression,
+except inside of parentheses.
+
+`if`, `try` and blocks have a value, the last one of them:
+
+```kpp
+let volume = if loud
+  10
+else
+  1
+end
+```
+
+### Functions
+
+```kpp
+work add(a, b = 1)
+  a + b // the last value is returned, `return` also works
+end
+
+work all(first, ...others)
+  others.size()
+end
+
+let twice = work(x) x * 2 end
+println([1, 2, 3].map(twice))
+```
+
+### Structs
+
+The first argument of a method is the instance (`self`). `new` is created automatically: it
+creates the struct and calls `initialize`.
 
 ```kpp
 struct point
-do
   let x = 0
   let y = 0
+  let ORIGIN = "0,0" // names in uppercase belong to the struct: point::ORIGIN
 
   work initialize(self, x, y)
-  do
     self.x = x
     self.y = y
   end
 
-  work move(self, dx, dy)
-  do
-    self.x = self.x + dx
-    self.y = self.y + dy
-  end
-end
-
-let p = point::new(1, 2)
-p.move(3, 4)
-```
-
-`new` is created automatically: it allocates the struct and calls `initialize`.
-
-## Operator overloading
-
-Define methods like `plus` and `minus` to customize `+` and `-`.
-
-```kpp
-struct money
-do
-  let value = 0
-
-  work initialize(self, value)
-  do
-    self.value = value
-  end
-
   work plus(self, other)
-  do
-    self.value = self.value + other
+    point::new(self.x + other.x, self.y + other.y)
+  end
+
+  work to_str(self)
+    "({}, {})".format(self.x, self.y)
   end
 end
 
-let wallet = money::new(10)
-wallet + 5
+println(point::new(1, 2) + point::new(3, 4))
 ```
 
-## Calling C functions
+Operators are methods: `plus` `minus` `times` `div` `mod` `negate` `equals` `less_than` `at` `set_at`
+`call` `bit_and` `bit_or` `bit_xor` `bit_not` `shift_left` `shift_right`.
 
-Use `@extern` with the function name, return type, library, and parameter types.
+### Inheritance
 
 ```kpp
-let puts = @extern(
-  name = "puts",
-  ret = "int",
-  lib = "c",
-  "pointer"
-)
+struct point3 : point
+  let z = 0
 
-puts("Hello from C!")
+  work initialize(self, x, y, z)
+    super(x, y)
+    self.z = z
+  end
+
+  work to_str(self)
+    super.to_str() + " z=" + self.z
+  end
+end
+
+point3::new(1, 2, 3).is_a(point) // true
 ```
 
-A shorter form without labels also works:
+Structs can also inherit from `array`, `map`, `error`, C structs, C++ classes and Objective-C classes.
+`struct array ... end` adds methods to the built-in type.
+
+### Errors
+
+```kpp
+try
+  throw "something"
+catch e
+  println(e)
+end
+```
+
+Errors of the runtime have `message` and `trace`. Any value can be thrown.
+
+### Modules
+
+```kpp
+let util = @import("lib/util") // lib/util.kpp, relative to this file
+util::run()
+
+namespace geometry
+  let scale = 2
+end
+println(geometry::scale)
+```
+
+They're searched in the folder of the file, the current one, `-I`, `KPP_PATH`, and where `kpp` was installed.
+
+## C
+
+The easiest way is including the header. It needs a C compiler (`cc`, or `$CC`), used only to
+preprocess it:
+
+```kpp
+let c = @cinclude("stdio.h")           // the symbols are in the program itself
+let ray = @cinclude("raylib.h", "raylib")
+c::printf("%d\n", 42)
+```
+
+Or write the declarations, which doesn't need a compiler. `kpp bindgen` generates this from a header:
+
+```kpp
+let m = @cdef("m", "double cos(double x);")
+println(m::cos(0))
+```
+
+Or one function, `@extern(name, return, library, parameters...)`:
 
 ```kpp
 let abs = @extern("abs", "int", "c", "int")
-
-abs(42)
 ```
 
-## C structs
+### Structs are C structs
 
-Declare a C struct with `@extern struct` and create it with `new`.
+Fields with a C type live in memory exactly like in C:
 
 ```kpp
-@extern
-struct Color
-do
-  let r: uchar
-  let g: uchar
-  let b: uchar
-  let a: uchar
+struct particle
+  let id: int
+  let x: float
+  let name = "p" // this one is only from the language
+
+  work move(self, dx)
+    self.x += dx
+  end
 end
 
-let red = Color::new(255, 0, 0, 255)
+let p = particle::new()
+update(&p) // void update(struct particle *p)
 ```
 
-## Extern types
+The fields of the parent come first, so a pointer to the child is a valid pointer to the parent.
+`@extern struct` and `@extern union` are only memory: every field needs a type, and `new` receives all
+of them.
 
-`int`, `uchar`, `bool`, `void`, `pointer`, and any struct declared with `@extern struct`.
-
-## Comments
+### Pointers and callbacks
 
 ```kpp
-// this is a comment
+let buffer = pointer::alloc("int", 10)  // freed automatically
+buffer[0] = 5
+fill(buffer, 10)
+
+let q = 0
+divide(7, 2, &q)                        // int *
+
+each(list, work(item) println(item) end) // functions become function pointers
 ```
+
+- A C function that **keeps** a callback needs the function to be alive: leave it in a variable.
+- Arrays are copied to C and back: `sum([1, 2, 3], 3)`.
+- `char *` results become strings. Other pointers become `pointer`, with `read` `write` `offset` `cast`
+  `str` `to_array`.
+- The type `"pointer"` of `@extern` also accepts numbers and arrays, as text. Use `"void *"` or `"int *"`
+  for the real memory.
+- Callbacks can come from other threads.
+
+## C++
+
+```kpp
+let lib = @cinclude("shapes.hpp", "shapes") // or @cppdef("shapes", "...")
+let c = lib::geo::circle(2.0)
+println(c.area())
+
+struct square : lib::geo::shape
+  let side = 0
+
+  work initialize(self, side)
+    super("square")       // the constructor of C++
+    self.side = side
+  end
+
+  work area(self)         // C++ calls this one, if it's virtual
+    self.side * self.side
+  end
+end
+```
+
+The library must be compiled for the Itanium ABI (GCC and Clang). Inline functions and templates
+aren't in the library, so they can't be called. Virtual inheritance isn't supported, and from the
+standard library only `std::string` is converted.
+
+## Objective-C
+
+It uses Apple's runtime: messages go through `objc_msgSend`, and the references follow the rules of ARC.
+
+```kpp
+let NSMutableArray = @objc("NSMutableArray", "Foundation")
+let list = NSMutableArray.array()
+list.insertObject_atIndex_("text", 0)  // insertObject:atIndex:
+
+struct delegate : @objc("NSObject")
+  work windowShouldClose_(self, window) -> bool
+    true
+  end
+end
+```
+
+- Strings, numbers, arrays and maps become Foundation objects when a method expects an object.
+- `objc_block("int (int)", fn)` makes a block.
+- `objc_weak(object).get()` is a `__weak` reference, `autoreleasepool(fn)` is `@autoreleasepool`.
+- Before using methods with structs, declare them so the fields have names:
+  `@cdef("struct CGPoint { double x, y; };")`.
+- Methods with variable arguments, like `stringWithFormat:`, aren't supported. Use `"{}".format(x)`.
+
+## Embedding
+
+From C, with `kpp.h`:
+
+```c
+#include <kpp.h>
+#include <stdio.h>
+
+static kpp_object *add(kpp_state *k, kpp_object *self, int argc, kpp_object **argv, void *data)
+{
+    return kpp_int(kpp_to_int(argv[0]) + kpp_to_int(argv[1]));
+}
+
+int main(void)
+{
+    kpp_state *k = kpp_new();
+    kpp_object *fn = kpp_function("add", add, NULL);
+    kpp_set_global(k, "add", fn);
+    kpp_release(fn);
+
+    kpp_object *result = kpp_eval(k, "println(add(1, 2))");
+    if (!result)
+        puts(kpp_error_trace());
+    kpp_release(result);
+    kpp_free(k);
+}
+```
+
+Every object of the language is a `kpp_object *`, and `kpp_data()` gives the memory of the structs with
+typed fields. C libraries loaded by a program can use the same functions.
+
+From C++, with `kpp/embed.hpp`:
+
+```cpp
+kpp::engine k;
+k.set("add", [](int a, int b) { return a + b; });
+int n = k.eval<int>("add(1, 2)");
+```
+
+Link with `libkpp.a` or `libkpp.so`; the only dependencies are the C++ library, threads and dlopen.
+Or add the files of `src` (without `main.cpp` and `cli`) to your project.
+
+## Platforms
+
+C can be called in x86-64 and ARM64, in Linux, Android and Apple systems. No memory is made
+executable at runtime, so callbacks work where that's forbidden. In other processors the language
+works, but without calling C.
+
+Programs made by `kpp build` don't include the C libraries they use.
 
 ## Status
 
-Kilate++ is under development. There are no arrays yet, and the way `@extern` describes parameter types will change once they are added.
+Kilate++ is under development.

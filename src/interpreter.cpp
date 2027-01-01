@@ -1,838 +1,2065 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #include "kpp/interpreter.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
+#include <cmath>
+#include <condition_variable>
 #include <cstddef>
-#include <expected>
-#include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <memory>
-#include <string>
-#include <vector>
+#include <mutex>
+#include <pthread.h>
+#include <thread>
 
-#include "kpp/ast.hpp"
-#include "kpp/error.hpp"
-#include "kpp/ffi/fn.hpp"
-#include "kpp/ffi/struct.hpp"
-#include "kpp/ffi/type.hpp"
-#include "kpp/function.hpp"
+#if defined(__FreeBSD__)
+#    include <pthread_np.h>
+#endif
+
+#include "kpp/ffi/marshal.hpp"
+#include "kpp/ffi/objc.hpp"
 #include "kpp/lexer.hpp"
-#include "kpp/method.hpp"
-#include "kpp/object/o_array.hpp"
-#include "kpp/object/o_block.hpp"
-#include "kpp/object/o_bool.hpp"
-#include "kpp/object/o_function.hpp"
-#include "kpp/object/o_int.hpp"
-#include "kpp/object/o_long.hpp"
-#include "kpp/object/o_method.hpp"
-#include "kpp/object/o_null.hpp"
-#include "kpp/object/o_string.hpp"
-#include "kpp/object/o_struct.hpp"
-#include "kpp/object/object.hpp"
 #include "kpp/parser.hpp"
 
 namespace kpp
 {
 
-inline std::string upper_case(std::string s)
+using obj::as;
+
+/** evaluates an expression in a new variable, and stops when it had a break, continue or return */
+#define KPP_EVAL(var, expression)                                                                  \
+    auto var = eval(expression);                                                                   \
+    if (m_state.control != flow::none)                                                             \
+    return
+
+/**** locking ****/
+
+/** a recursive mutex that can be released completely, no matter how many times it was locked */
+struct runtime_lock
 {
-    std::transform(s.begin(),
-                   s.end(),
-                   s.begin(),
-                   [](unsigned char c) -> char
-                   {
-                       return std::toupper(c);
-                   });
-    return s;
+    void acquire(unsigned depth = 1)
+    {
+        auto const me = std::this_thread::get_id();
+        std::unique_lock guard{mutex};
+        if (owner == me)
+        {
+            count += depth;
+            return;
+        }
+        waiting.wait(guard,
+                     [&]
+                     {
+                         return count == 0;
+                     });
+        owner = me;
+        count = depth;
+    }
+
+    /** returns how many times it was locked before */
+    unsigned release(bool everything)
+    {
+        std::unique_lock guard{mutex};
+        auto const old = count;
+        count = everything ? 0 : count - 1;
+        if (count == 0)
+        {
+            owner = {};
+            guard.unlock();
+            waiting.notify_one();
+        }
+        return old;
+    }
+
+    std::mutex mutex;
+    std::condition_variable waiting;
+    std::thread::id owner;
+    unsigned count = 0;
+    interpreter *current = nullptr;
+};
+
+static runtime_lock &global_lock()
+{
+    static auto *l = new runtime_lock;
+    return *l;
 }
 
-static std::string get_lib_full(std::string const &name)
+interpreter &interpreter::current()
 {
-#define prefix "lib"
-#define sufix ".so"
-
-    return prefix + name + sufix;
+    auto *in = global_lock().current;
+    if (!in)
+        panic("there's no interpreter running");
+    return *in;
 }
 
-auto interpreter::eval(ast::program _program) -> obj::object_ref<object>
+/** who called the C function that is running in this thread, while the lock is released */
+static thread_local interpreter *t_caller = nullptr;
+
+interpreter *interpreter::running()
 {
-    m_program = std::move(_program);
-    m_scopes.emplace_back();
+    auto &lock = global_lock();
+    std::unique_lock guard{lock.mutex};
+    return lock.owner == std::this_thread::get_id() ? lock.current : t_caller;
+}
 
-    auto &body = m_program.body;
-    if (body.empty())
-        return obj::make_object<obj::null_object>();
+interpreter::lock::lock(std::nullptr_t)
+{
+    global_lock().acquire();
+    m_previous = global_lock().current;
+}
 
-    obj::object_ref<object> last;
-    for (auto &expr : body)
+interpreter::lock::lock(interpreter &in)
+{
+    global_lock().acquire();
+    m_previous = std::exchange(global_lock().current, &in);
+}
+
+interpreter::lock::~lock()
+{
+    global_lock().current = m_previous;
+    global_lock().release(false);
+}
+
+struct interpreter::unlock::impl
+{
+    interpreter *caller;
+    state saved;
+    interpreter *current;
+    bool calling_super;
+    unsigned depth;
+};
+
+interpreter::unlock::unlock(interpreter &in)
+    : m_impl{new impl{std::exchange(t_caller, &in),
+                      std::exchange(in.m_state, {}),
+                      std::exchange(global_lock().current, nullptr),
+                      std::exchange(in.calling_super, false),
+                      0}},
+      m_in{in}
+{
+    m_impl->depth = global_lock().release(true);
+}
+
+interpreter::unlock::~unlock()
+{
+    global_lock().acquire(m_impl->depth);
+    global_lock().current = m_impl->current;
+    m_in.calling_super = m_impl->calling_super;
+    t_caller = m_impl->caller;
+    m_in.m_state = std::move(m_impl->saved);
+}
+
+void interpreter::check_pending_error()
+{
+    if (pending_error)
+        std::rethrow_exception(std::exchange(pending_error, nullptr));
+}
+
+/**** errors ****/
+
+void interpreter::describe_error(script_error &error)
+{
+    auto *in = global_lock().current;
+    if (!in || global_lock().owner != std::this_thread::get_id())
+        return;
+    auto const &state = in->m_state;
+    auto const *pos = state.pos;
+    constexpr std::size_t max_lines = 20;
+    for (auto it = state.frames.rbegin(); it != state.frames.rend(); ++it)
+    {
+        if (error.trace.size() == max_lines)
+        {
+            error.trace.push_back("...");
+            return;
+        }
+        error.trace.push_back(std::format("at {} in {}",
+                                          pos ? pos->to_string() : "<native>",
+                                          it->name->empty() ? "<anonymous>" : *it->name));
+        pos = it->call_site;
+    }
+    if (pos)
+        error.trace.push_back("at " + pos->to_string());
+}
+
+/** lowest address the stack of this thread can reach */
+static std::uintptr_t stack_limit()
+{
+    /** enough for the C functions we call */
+    constexpr std::size_t reserve = 192 * 1024;
+    std::uintptr_t low = 0;
+    std::size_t size = 0;
+#if defined(__APPLE__)
+    size = pthread_get_stacksize_np(pthread_self());
+    low = reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(pthread_self())) - size;
+#else
+    pthread_attr_t attr;
+#    if defined(__FreeBSD__)
+    pthread_attr_init(&attr);
+    bool const ok = pthread_attr_get_np(pthread_self(), &attr) == 0;
+#    else
+    bool const ok = pthread_getattr_np(pthread_self(), &attr) == 0;
+#    endif
+    if (ok)
+    {
+        void *address = nullptr;
+        pthread_attr_getstack(&attr, &address, &size);
+        low = reinterpret_cast<std::uintptr_t>(address);
+        pthread_attr_destroy(&attr);
+    }
+#endif
+    /** `ulimit -s unlimited`: don't let a runaway recursion eat the whole memory */
+    constexpr std::size_t biggest = 64 * 1024 * 1024;
+    auto const here = reinterpret_cast<std::uintptr_t>(&low);
+    if (size > biggest && here > biggest)
+        low = std::max(low, here - biggest);
+    return low + std::min(reserve, size / 4);
+}
+
+void interpreter::check_stack() const
+{
+    static thread_local std::uintptr_t const limit = stack_limit();
+    if (reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)) < limit)
+        panic("stack overflow: too much recursion");
+}
+
+/**** setup ****/
+
+interpreter::interpreter()
+{
+    lock locked{*this};
+    script_error::capture_trace = describe_error;
+    m_builtins = std::make_shared<scope>();
+    m_main = obj::make_object<obj::module_object>("<main>", m_builtins);
+    m_main->globals->module = m_main.get();
+    register_builtins(*this);
+}
+
+interpreter::~interpreter()
+{
+    lock locked{*this};
+    /** functions and the scopes where they live point to each other */
+    auto clear = [](scope &s)
+    {
+        auto values = std::exchange(s.values, {});
+    };
+    clear(*m_main->globals);
+    for (auto &[_, m] : m_modules)
+        clear(*m->globals);
+    clear(*m_builtins);
+    m_result = nullptr;
+}
+
+ast::program const &interpreter::load(std::string const &source, std::string const &name)
+{
+    file_data fd{name, source};
+    lexer{}.tokenize(&fd);
+    m_programs.push_back(std::make_unique<ast::program>(parser{}.parse(fd)));
+    return *m_programs.back();
+}
+
+object_ref interpreter::run_program(ast::program const &program, scope_ref scope)
+{
+    auto const old = std::exchange(m_state.scope, std::move(scope));
+    struct restore
+    {
+        state &st;
+        scope_ref const &old;
+        ~restore()
+        {
+            st.scope = old;
+        }
+    } guard{m_state, old};
+
+    object_ref last = obj::null();
+    for (auto const &expr : program.body)
+    {
+        last = nullptr; // it may be the last reference to something
         last = eval(*expr);
-
+        if (m_state.control != flow::none)
+        {
+            /** `return` outside of a function finishes the file */
+            bool const returned = std::exchange(m_state.control, flow::none) == flow::return_;
+            if (!returned)
+                panic("break and continue can only be used inside of a loop");
+            break;
+        }
+    }
     return last;
 }
 
-auto interpreter::eval(ast::expr const &expr) -> obj::object_ref<object>
+object_ref interpreter::eval(std::string const &source, std::string const &name)
 {
-    expr.accept(*this);
-    return std::move(m_result);
+    lock locked{*this};
+    return run_program(load(source, name), m_main->globals);
 }
 
-std::expected<obj::object_ref<object>, std::string> interpreter::lookup(std::string const &name)
+static std::string read_file(std::filesystem::path const &path)
 {
-    for (auto it = m_scopes.rbegin(); it != m_scopes.rend(); it++)
-        if (it->contains(name))
-            return it->get(name);
-    return std::unexpected{std::format("undefined object: {}", name)};
+    std::ifstream ifs{path, std::ios::binary};
+    if (!ifs.is_open() || std::filesystem::is_directory(path))
+        panic("cannot open file {}", path.string());
+    return {std::istreambuf_iterator<char>{ifs}, {}};
 }
 
-std::expected<obj::object_ref<object>, std::string> interpreter::assign(std::string const &name,
-                                                                        obj::object_ref<object> obj)
+object_ref interpreter::run_file(std::filesystem::path const &path)
 {
-    for (auto it = m_scopes.rbegin(); it != m_scopes.rend(); it++)
-        if (it->contains(name))
-            if (it->set(name, obj))
-                return obj;
-
-    return std::unexpected{std::format("undefined object: {}", name)};
+    lock locked{*this};
+    auto source = read_file(path);
+    m_main->path = std::filesystem::canonical(path).string();
+    /** errors are easier to read with the name that was given */
+    return run_program(load(source, path.string()), m_main->globals);
 }
 
-void interpreter::visit(ast::literal_expr<std::string> const &expr)
+object_ref interpreter::run_bundle(std::string const &main)
 {
-    m_result = obj::make_object<obj::string_object>(expr.val);
+    lock locked{*this};
+    m_main->path = main;
+    return run_program(load(bundled.sources.at(main), main), m_main->globals);
 }
 
-void interpreter::visit(ast::literal_expr<int> const &expr)
+object_ref interpreter::get_global(std::string const &name)
 {
-    m_result = obj::make_object<obj::int_object>(expr.val);
+    lock locked{*this};
+    auto *v = m_main->globals->find(name);
+    return v ? *v : nullptr;
 }
 
-void interpreter::visit(ast::literal_expr<bool> const &expr)
+std::vector<std::string> interpreter::list_globals()
 {
-    m_result = obj::make_object<obj::bool_object>(expr.val);
+    lock locked{*this};
+    std::vector<std::string> out;
+    for (auto const &[name, _] : m_main->globals->values)
+        out.push_back(name.str());
+    return out;
 }
 
-void interpreter::visit(ast::literal_expr<std::nullptr_t> const &expr)
+void interpreter::set_global(std::string const &name, object_ref value)
 {
-    m_result = obj::make_object<obj::null_object>();
+    lock locked{*this};
+    m_main->globals->values.set(name, std::move(value));
 }
 
-void interpreter::visit(ast::block_expr const &expr)
+void interpreter::define_function(std::string const &name, native_fn fn)
 {
-    m_result = obj::make_object<obj::block_object>(&expr);
+    define_builtin(name, obj::native_function(name, std::move(fn), true));
 }
 
-void interpreter::visit(ast::function_expr const &expr)
+void interpreter::define_builtin(std::string const &name, object_ref value)
 {
-    auto obj = obj::make_object<obj::function_object>(function{&expr});
-    current_scope().define(expr.name, obj);
-    remember_home(&expr);
-    m_result = obj;
+    lock locked{*this};
+    m_builtins->values.set(name, std::move(value));
 }
 
-auto interpreter::to_objects(std::vector<ast::expr_ref<ast::expr>> const &args)
-    -> std::vector<obj::object_ref<object>>
+void interpreter::define_type(std::string const &name, obj::type_object *type)
 {
-    std::vector<obj::object_ref<object>> vs;
-    for (auto &expr : args)
-    {
-        auto v = eval(*expr);
-        vs.push_back(v);
-    }
-    return vs;
+    m_types[name] = type;
 }
 
-auto interpreter::run_block(ast::block_expr const &block) -> obj::object_ref<object>
-{
-    m_scopes.emplace_back();
+/**** modules ****/
 
-    obj::object_ref<object> last;
-    for (auto &e : block.body)
-        /** the last expr is the return value of block */
-        last = eval(*e);
-
-    m_scopes.pop_back();
-
-    return last;
-}
-
-auto interpreter::call_function(function const &fn,
-                                obj::object_ref<object> self,
-                                std::vector<obj::object_ref<object>> args)
-    -> obj::object_ref<object>
-{
-    if (fn.is_native())
-    {
-        auto nfn = fn.as_native();
-
-        if (auto ffi_fn = nfn->get_ffi_fn())
-            return (ffi_fn.value())->call(args);
-
-        if (auto cb = nfn->get_callback())
-            return (cb.value())(self, args);
-
-        return nfn->m_fn(self, args, *this);
-    }
-
-    if (fn.is_common())
-    {
-        auto *common = fn.as_common();
-
-        /** a module function must see the globals of its own module */
-        auto home = m_homes.find(common);
-        bool const has_home = home != m_homes.end();
-        if (has_home)
-        {
-            scope globals = home->second; // shares the variables
-            m_scopes.push_back(std::move(globals));
-        }
-
-        m_scopes.emplace_back();
-        if (self)
-        {
-            if (!common->params.empty())
-                current_scope().define(common->params[0], self);
-            for (std::size_t i{1}; i < common->params.size() && (i - 1) < args.size(); ++i)
-                current_scope().define(common->params[i], args[i - 1]);
-        }
-        else
-        {
-            for (std::size_t i = 0; i < common->params.size(); i++)
-                current_scope().define(common->params[i], args[i]);
-        }
-
-        auto result = run_block(*common->block);
-        m_scopes.pop_back();
-        if (has_home)
-            m_scopes.pop_back();
-        return result;
-    }
-
-    panic("invalid function");
-}
-
-auto interpreter::invoke_function(function const &fn,
-                                  obj::object_ref<object> self,
-                                  std::vector<obj::object_ref<object>> args)
-    -> obj::object_ref<object>
-{
-    return call_function(fn, self, args);
-}
-
-auto interpreter::exec(obj::object_ref<object> callee, std::vector<obj::object_ref<object>> args)
-    -> obj::object_ref<object>
-{
-    /** call function */
-    if (callee->get_type() == obj::get_function_type())
-        return call_function(obj::obj_cast<function &>(*callee), nullptr, std::move(args));
-
-    /** call method */
-    if (callee->get_type() == obj::get_method_type())
-    {
-        auto const &mtd = obj::obj_cast<method &>(*callee);
-        return call_function(mtd.fn, mtd.self, std::move(args));
-    }
-
-    todo();
-}
-
-void interpreter::visit(ast::call_expr const &expr)
-{
-    auto callee = eval(*expr.callee);
-
-    if (callee->get_type() == obj::get_function_type() ||
-        callee->get_type() == obj::get_method_type())
-    {
-        m_result = exec(callee, to_objects(expr.args));
-        return;
-    }
-
-    /** run block */
-    if (callee->get_type() == obj::get_block_type())
-    {
-        auto const *block = obj::obj_cast<ast::block_expr const *>(*callee);
-        m_result = run_block(*block);
-        return;
-    }
-
-    /** run from string */
-    if (callee->get_type() == obj::get_string_type())
-    {
-        auto const &string = obj::obj_cast<std::string>(*callee);
-        if (auto r = lookup(string))
-        {
-            m_result = exec(r.value(), to_objects(expr.args));
-            return;
-        }
-    }
-
-    todo();
-}
-
-void interpreter::visit(ast::var_decl_expr const &expr)
-{
-    auto val = eval(*expr.val);
-    current_scope().define(expr.name, val);
-    m_result = val;
-}
-
-void interpreter::visit(ast::return_expr const &expr)
-{
-    m_result = eval(*expr.val);
-}
-
-void interpreter::visit(ast::binary_expr const &expr)
-{
-    auto call_mtd = [this](auto &left, auto &right, auto const &name)
-    {
-        auto mtd_o = left->get_method(name);
-        if (!mtd_o)
-            panic("Method '{}(other)' not found for {}", name, left->get_name());
-        auto const &mtd = obj::obj_cast<method &>(*mtd_o.value());
-        auto args = std::vector{right};
-        return call_function(mtd.fn, left, args);
-    };
-
-    auto make_bool = [](bool v)
-    {
-        return obj::make_object<obj::bool_object>(v);
-    };
-
-    auto left = eval(*expr.left);
-    auto right = eval(*expr.right);
-    switch (expr.kind)
-    {
-    case ast::binary_expr::op_kind::add:
-        m_result = call_mtd(left, right, "plus");
-        return;
-    case ast::binary_expr::op_kind::sub:
-        m_result = call_mtd(left, right, "minus");
-        return;
-    case ast::binary_expr::op_kind::mul:
-        m_result = call_mtd(left, right, "times");
-        return;
-    case ast::binary_expr::op_kind::div:
-        m_result = call_mtd(left, right, "div");
-        return;
-    case ast::binary_expr::op_kind::mod:
-        m_result = call_mtd(left, right, "mod");
-        return;
-    case ast::binary_expr::op_kind::equals:
-    {
-        /** if left doesn't override the equals, we just compare refs */
-        if (!left->get_method("equals"))
-        {
-            m_result = make_bool(left == right);
-            return;
-        }
-        m_result = call_mtd(left, right, "equals");
-        return;
-    }
-    case ast::binary_expr::op_kind::not_equals:
-    {
-        /** same as equals, see it's case. */
-        if (!left->get_method("equals"))
-        {
-            m_result = make_bool(left != right);
-            return;
-        }
-        m_result = make_bool(!obj::is_true(call_mtd(left, right, "equals")));
-        return;
-    }
-    case ast::binary_expr::op_kind::less_than:
-        m_result = call_mtd(left, right, "less_than");
-        return;
-    case ast::binary_expr::op_kind::greater_than:
-        m_result = call_mtd(right, left, "less_than");
-        return;
-    case ast::binary_expr::op_kind::less_than_or_equal:
-        m_result = make_bool(!obj::is_true(call_mtd(right, left, "less_than")));
-        return;
-    case ast::binary_expr::op_kind::greater_than_or_equal:
-        m_result = make_bool(!obj::is_true(call_mtd(left, right, "less_than")));
-        return;
-
-    default:
-        todo();
-    }
-}
-
-void interpreter::visit(ast::assignment_expr const &expr)
-{
-    auto value = eval(*expr.val);
-
-    if (ctx == context::directive)
-    {
-        m_result = value;
-        return;
-    }
-
-    if (auto *id = dynamic_cast<ast::identifier_expr *>(expr.target.get()))
-    {
-        if (auto res = assign(id->name, value))
-        {
-            m_result = value;
-            return;
-        }
-        else
-            panic("{}", res.error());
-    }
-
-    if (auto *member = dynamic_cast<ast::member_access_expr *>(expr.target.get()))
-    {
-        auto obj = eval(*member->obj);
-
-        if (!obj)
-            panic("null assignment target: {}", member->name);
-
-        if (auto res = obj->set_property(member->name, value))
-        {
-            m_result = value;
-            return;
-        }
-        else
-            panic("{}", res.error());
-    }
-
-    todo();
-}
-void interpreter::visit(ast::identifier_expr const &expr)
-{
-    /** lookuo in the current scope */
-    if (auto s = lookup(expr.name))
-    {
-        m_result = s.value();
-        return;
-    }
-
-    /** look in type table */
-    if (auto t = obj::get_type(expr.name))
-    {
-        m_result = t.value();
-        return;
-    }
-
-    panic("undefined object or type {}", expr.name);
-}
-
-void interpreter::visit(ast::member_access_expr const &expr)
-{
-    auto obj = eval(*expr.obj);
-
-    if (!obj)
-        panic("null object in member access: {}", expr.name);
-
-    auto type = obj->get_type();
-
-    if (auto mtd = obj->get_method(expr.name); mtd)
-    {
-        auto const &mt = obj::obj_cast<method &>(*mtd.value());
-        m_result = obj::make_object<obj::method_object>(method{obj, mt.fn});
-        return;
-    }
-
-    if (type != obj::get_type_type())
-    {
-        if (auto mtd = type->get_method(expr.name); mtd)
-        {
-            auto const &mt = obj::obj_cast<method &>(*mtd.value());
-            m_result = obj::make_object<obj::method_object>(method{obj, mt.fn});
-            return;
-        }
-    }
-
-    if (auto prop = obj->get_property(expr.name); prop)
-    {
-        m_result = prop.value();
-        return;
-    }
-
-    panic("neither property nor method found for name {} in {}", expr.name, obj->get_name());
-}
-
-void interpreter::visit(ast::namespace_access_expr const &expr)
-{
-    auto obj = eval(*expr.obj);
-
-    /** module::name */
-    if (auto mod = std::dynamic_pointer_cast<obj::module_object>(obj))
-    {
-        if (!mod->globals.contains(expr.name))
-            panic("module {} has no member {}", mod->path, expr.name);
-        m_result = mod->globals.get(expr.name);
-        return;
-    }
-
-    auto type = std::dynamic_pointer_cast<obj::type_object>(obj);
-    if (!type)
-        panic("'::' can only be used on types");
-
-    /** static method */
-    if (auto mtd_o = type->get_method(expr.name); mtd_o)
-    {
-        auto mtd = obj::obj_cast<method &>(*mtd_o.value());
-
-        // we return a wrapper that checks
-        // if the first argument is the same type as the obj type
-        // like:: car::get_engine(carInstance)
-        // carInstance is an instance of car, so we "send" the instance
-        // as self instead of the type.
-        m_result = obj::make_method(
-            expr.name,
-            [this, type, mtd](obj::object_ref<object>,
-                              std::vector<obj::object_ref<object>> const &args,
-                              invoker &)
-            {
-                if (!args.empty() && args[0]->get_type() == type)
-                    return call_function(mtd.fn, args[0], {args.begin() + 1, args.end()});
-                return call_function(mtd.fn, type, args);
-            });
-        return;
-    }
-
-    /** static property */
-    if (auto prop = type->get_static_property(expr.name); prop)
-    {
-        m_result = prop.value();
-        return;
-    }
-
-    panic("neither static property nor static method found for name {}", expr.name);
-}
-
-void interpreter::visit(ast::aggregate_expr const &expr)
-{
-    todo();
-}
-
-void interpreter::visit(ast::struct_aggregate_expr const &expr)
-{
-    auto builtin = obj::get_builtin_type(expr.name);
-    auto struct_type = (builtin) ? *builtin
-                                 : obj::make_object<obj::type_object>(
-                                       expr.name, obj::get_type_type(), obj::get_type_type());
-
-    for (auto &e : expr.block->body)
-    {
-        if (auto *fn = dynamic_cast<ast::function_expr *>(e.get()))
-        {
-            auto obj_fn = obj::make_object<obj::method_object>(method{nullptr, function{fn}});
-            struct_type->define_method(fn->name, obj_fn);
-            remember_home(fn);
-        }
-        else if (auto *var = dynamic_cast<ast::var_decl_expr *>(e.get()))
-        {
-            if (var->name != upper_case(var->name))
-                struct_type->define_property(var->name, eval(*var->val));
-            else
-                struct_type->define_static_property(var->name, eval(*var->val));
-        }
-    }
-
-    if (!builtin)
-    {
-        struct_type->define_method(
-            "new",
-            obj::make_method("new",
-                             [struct_type](obj::object_ref<object>,
-                                           std::vector<obj::object_ref<object>> const &args,
-                                           invoker &inv) -> obj::object_ref<object>
-                             {
-                                 auto ins = obj::make_object<obj::struct_object>(struct_type);
-                                 if (auto it = struct_type->find_method("initialize");
-                                     it != struct_type->methods_end())
-                                 {
-                                     auto &mtd = obj::obj_cast<method &>(*it->second);
-                                     (void)inv.invoke_function(mtd.fn, ins, args);
-                                 }
-                                 return ins;
-                             }));
-
-        obj::deftypes.user_types[expr.name] = struct_type;
-    }
-
-    m_result = struct_type;
-}
-
-void interpreter::visit(ast::extern_function_directive_expr const &expr)
-{
-    ctx = context::directive;
-    auto name = eval(*expr.name)->to_str();
-    auto ret = eval(*expr.ret_type)->to_str();
-    auto lib = eval(*expr.lib)->to_str();
-
-    auto so = soman.load(get_lib_full(lib));
-    auto sym = so->sym(name);
-    if (!sym)
-        panic("no sym found for {} from {} due to {}", name, lib, so->get_error());
-
-    auto resolve = [](std::string const &s)
-    {
-        auto t = ffi::resolve_type(s);
-        if (!t)
-            panic("expected a valid CType or extern struct, not {}", s);
-        return *t;
-    };
-
-    auto ret_t = resolve(ret);
-    if (ret_t.kind == ffi::c_type::pointer && ret_t.layout)
-        panic("returning {} is not supported yet", ret);
-    std::vector<ffi::type_ref> pts;
-    for (auto &p : expr.params_types)
-        pts.push_back(resolve(eval(*p)->to_str()));
-
-    auto f = std::make_shared<ffi::fn>(std::move(pts), ret_t, sym);
-    auto n = std::make_shared<native_function>(name, f, ret_t.kind);
-    auto o = obj::make_object<obj::function_object>(n);
-    current_scope().define(name, o);
-    ctx = context::default_;
-    m_result = o;
-}
-
-static ast::program parse_file(std::string const &path)
-{
-    std::ifstream ifs{path};
-    if (!ifs.is_open())
-        panic("cannot open file {}", path);
-    std::string content{std::istreambuf_iterator<char>{ifs}, {}};
-    content += '\n';
-
-    file_data fd{path, content};
-    lexer l{};
-    l.tokenize(&fd);
-
-    parser p{};
-    return p.parse(fd);
-}
-
-void interpreter::remember_home(ast::function_expr const *fn)
-{
-    if (m_loading)
-        m_homes.insert_or_assign(fn, m_loading->globals);
-}
-
-auto interpreter::import_module(std::string const &name) -> std::shared_ptr<obj::module_object>
+std::optional<std::string> interpreter::find_module(std::string const &importer,
+                                                    std::string const &name) const
 {
     namespace fs = std::filesystem;
+    if (auto it = bundled.imports.find({importer, name}); it != bundled.imports.end())
+        return it->second;
 
-    /** relative to the module doing the import, or to the cwd in the main file */
-    fs::path base = m_loading ? fs::path{m_loading->path}.parent_path() : fs::current_path();
-    fs::path file = base / (name + ".kpp");
+    std::vector<fs::path> dirs;
+    if (!importer.empty() && importer[0] != '<')
+        dirs.push_back(fs::path{importer}.parent_path());
+    dirs.push_back(fs::current_path());
+    dirs.insert(dirs.end(), search_paths.begin(), search_paths.end());
+    for (auto const &dir : dirs)
+        for (auto const &file : {name + ".kpp", name})
+        {
+            auto path = dir / file;
+            if (fs::is_regular_file(path))
+                return fs::canonical(path).string();
+        }
+    return {};
+}
 
-    if (!fs::exists(file))
-        panic("cannot import {}: {} not found", name, file.string());
+object_ref interpreter::run_module(std::shared_ptr<obj::module_object> const &module,
+                                   std::string const &source)
+{
+    module->loading = true;
+    module->globals->module = module.get();
+    try
+    {
+        run_program(load(source, module->path), module->globals);
+    }
+    catch (...)
+    {
+        /** so it can be imported again after the error is fixed */
+        m_modules.erase(module->path);
+        throw;
+    }
+    module->loading = false;
+    return module;
+}
 
-    auto key = fs::canonical(file).string();
-    if (auto it = m_modules.find(key); it != m_modules.end())
+object_ref interpreter::import_module(std::string const &name)
+{
+    auto const importer = m_state.scope->module ? m_state.scope->module->path : m_main->path;
+    auto key = find_module(importer, name);
+    if (!key)
+        panic("cannot import {}: {}.kpp not found", name, name);
+
+    if (auto it = m_modules.find(*key); it != m_modules.end())
     {
         if (it->second->loading)
             panic("circular import of {}", name);
         return it->second;
     }
 
-    auto mod = std::make_shared<obj::module_object>(key);
-    mod->program = parse_file(key);
-    m_modules.emplace(key, mod);
-
-    /** the module runs on its own scope stack, it can't see the importer */
-    std::vector<scope> saved_scopes;
-    saved_scopes.swap(m_scopes);
-    auto *previous = m_loading;
-
-    m_scopes.push_back(mod->globals);
-    m_loading = mod.get();
-
-    for (auto &e : mod->program.body)
-        (void)eval(*e);
-
-    m_loading = previous;
-    m_scopes.swap(saved_scopes);
-    mod->loading = false;
-
-    return mod;
+    auto it = bundled.sources.find(*key);
+    auto source = it != bundled.sources.end() ? it->second : read_file(*key);
+    auto module = obj::make_object<obj::module_object>(*key, m_builtins);
+    m_modules.emplace(*key, module);
+    return run_module(module, source);
 }
 
-void interpreter::visit(ast::import_directive_expr const &expr)
+/**** evaluation ****/
+
+object_ref interpreter::eval(ast::expr const &expr)
 {
-    auto name = eval(*expr.name)->to_str();
-    m_result = import_module(name);
+    m_state.pos = &expr.pos;
+    expr.accept(*this);
+    return std::move(m_result);
 }
 
-static std::string ident_name(ast::expr const &e, char const *what)
+object_ref interpreter::run_block(ast::block_expr const &block)
 {
-    if (auto *id = dynamic_cast<ast::identifier_expr const *>(&e))
-        return id->name;
-    panic("expected an identifier as {}", what);
-}
-
-auto interpreter::directive_text(ast::expr const &e) -> std::string
-{
-    if (auto *id = dynamic_cast<ast::identifier_expr const *>(&e))
-        return id->name;
-
-    if (auto *block = dynamic_cast<ast::block_expr const *>(&e))
-        return run_block(*block)->to_str();
-
-    return eval(e)->to_str();
-}
-
-void interpreter::visit(ast::extern_struct_directive_expr const &expr)
-{
-    ctx = context::directive;
-
-    auto name = directive_text(*expr.name);
-
-    std::vector<std::pair<std::string, ffi::c_type>> decls;
-    for (auto const &f : expr.fields)
+    /** the last expr is the value of the block */
+    object_ref last = obj::null();
+    for (auto const &e : block.body)
     {
-        auto field_name = directive_text(*f.name);
-        auto type_name = directive_text(*f.type);
+        last = nullptr;
+        last = eval(*e);
+        if (m_state.control != flow::none)
+            break;
+    }
+    return last;
+}
 
-        auto ct = ffi::to_c_type(type_name);
-        if (!ct || *ct == ffi::c_type::void_)
-            panic("invalid type {} for field {}.{}", type_name, name, field_name);
+object_ref interpreter::run_in(scope_ref scope, ast::block_expr const &block)
+{
+    auto old = std::exchange(m_state.scope, std::move(scope));
+    struct restore
+    {
+        state &st;
+        scope_ref &old;
+        ~restore()
+        {
+            st.scope = std::move(old);
+        }
+    } guard{m_state, old};
+    return run_block(block);
+}
 
-        decls.emplace_back(std::move(field_name), *ct);
+void interpreter::visit(ast::literal_expr<std::string> const &expr)
+{
+    m_result = obj::string(expr.val);
+}
+
+void interpreter::visit(ast::literal_expr<int> const &expr)
+{
+    m_result = obj::integer(expr.val);
+}
+
+void interpreter::visit(ast::literal_expr<long> const &expr)
+{
+    m_result = obj::long_integer(expr.val);
+}
+
+void interpreter::visit(ast::literal_expr<double> const &expr)
+{
+    m_result = obj::real(expr.val);
+}
+
+void interpreter::visit(ast::literal_expr<bool> const &expr)
+{
+    m_result = obj::boolean(expr.val);
+}
+
+void interpreter::visit(ast::literal_expr<std::nullptr_t> const &)
+{
+    m_result = obj::null();
+}
+
+void interpreter::visit(ast::block_expr const &expr)
+{
+    m_result = obj::make_object<obj::block_object>(&expr, m_state.scope);
+}
+
+static object_ref make_function(ast::function_expr const &expr,
+                                scope_ref env,
+                                obj::type_object *owner = nullptr)
+{
+    function fn;
+    fn.name = expr.name;
+    fn.expr = &expr;
+    fn.env = std::move(env);
+    fn.owner = owner;
+    return obj::make_object<obj::function_object>(std::move(fn));
+}
+
+void interpreter::visit(ast::function_expr const &expr)
+{
+    auto fn = make_function(expr, m_state.scope);
+    if (!expr.name.empty())
+        m_state.scope->values.set(expr.name, fn);
+    m_result = std::move(fn);
+}
+
+bool interpreter::eval_args(ast::exprs const &exprs, args_t &out)
+{
+    out.reserve(exprs.size());
+    for (auto const &e : exprs)
+    {
+        out.push_back(eval(*e));
+        if (m_state.control != flow::none)
+        {
+            m_result = std::move(out.back());
+            return false;
+        }
+    }
+    return true;
+}
+
+/**** calls ****/
+
+static symbol const &self_name()
+{
+    static symbol const s{"self"};
+    return s;
+}
+
+object_ref interpreter::call_written(function const &fn, object_ref const &self, args_t args)
+{
+    check_stack();
+    auto const &expr = *fn.expr;
+    auto const &params = expr.params;
+    auto env = std::make_shared<scope>(fn.env);
+
+    /** the first parameter of a method is the instance. Struct functions without a `self`, called
+     *  with one value for each parameter, don't receive it */
+    std::size_t first = 0;
+    if (self && !params.empty() &&
+        (params[0].name == self_name() || args.size() != params.size()))
+    {
+        env->values.set(params[0].name, self);
+        first = 1;
     }
 
-    ctx = context::default_;
+    auto const given = args.size();
+    auto const expected = params.size() - first;
+    auto const required = expr.required > first ? expr.required - first : 0;
+    bool const has_rest = !expr.simple && params.back().rest;
+    if (given < required || (given > expected && !has_rest))
+        panic("{} expects {}{} argument{}, got {}",
+              expr.name.empty() ? "function" : expr.name,
+              expr.simple ? "" : "at least ",
+              required,
+              required == 1 ? "" : "s",
+              given);
 
-    auto layout = std::make_shared<ffi::struct_layout>(name, std::move(decls));
-    ffi::struct_registry()[name] = layout;
-
-    auto struct_type =
-        obj::make_object<obj::type_object>(name, obj::get_type_type(), obj::get_type_type());
-
-    for (auto const &f : layout->fields)
-        struct_type->define_property(f.name, obj::make_object<obj::null_object>());
-
-    struct_type->define_method(
-        "new",
-        obj::make_method("new",
-                         [struct_type, layout](obj::object_ref<object>,
-                                               std::vector<obj::object_ref<object>> const &args,
-                                               invoker &) -> obj::object_ref<object>
-                         {
-                             if (args.size() != layout->fields.size())
-                                 panic("{} expects {} fields, got {}",
-                                       layout->name,
-                                       layout->fields.size(),
-                                       args.size());
-
-                             auto ins = obj::make_object<obj::struct_object>(struct_type);
-                             ins->bind_layout(layout);
-                             for (std::size_t i = 0; i < args.size(); ++i)
-                                 ins->define_property(layout->fields[i].name, args[i]);
-                             return ins;
-                         }));
-
-    obj::deftypes.user_types[name] = struct_type;
-    m_result = struct_type;
-}
-
-void interpreter::visit(ast::conditional_expr const &expr)
-{
-    using ck = ast::conditional_expr::kind;
-
-    /** while */
-    if (expr.cond_kind == ck::cond_while)
+    if (expr.uses_super && self && fn.owner)
     {
-        obj::object_ref<object> last = obj::make_object<obj::null_object>();
-        while (obj::is_true(eval(*expr.cond)))
-            last = run_block(*expr.then_block);
-        m_result = last;
-        return;
+        static symbol const super_self{"<super self>"}, super_type{"<super type>"};
+        env->values.set(super_self, self);
+        env->values.set(super_type, fn.owner->shared_from_this());
     }
 
-    /** if */
-
-    if (obj::is_true(eval(*expr.cond)))
+    m_state.frames.push_back({&fn.name, m_state.pos});
+    auto old = std::exchange(m_state.scope, std::move(env));
+    struct leave
     {
-        m_result = run_block(*expr.then_block);
-        return;
-    }
+        state &st;
+        scope_ref &old;
+        ~leave()
+        {
+            st.scope = std::move(old);
+            st.pos = st.frames.back().call_site;
+            st.frames.pop_back();
+        }
+    } guard{m_state, old};
 
-    if (expr.else_branch)
+    for (std::size_t i = first; i < params.size(); ++i)
     {
-        /** else block */
-        if (auto *b = dynamic_cast<ast::block_expr const *>(expr.else_branch.get()))
-            m_result = run_block(*b);
+        auto const &p = params[i];
+        auto const n = i - first;
+        object_ref value;
+        if (p.rest)
+        {
+            args_t rest;
+            for (auto j = n; j < given; ++j)
+                rest.push_back(std::move(args[j]));
+            value = obj::array(std::move(rest));
+        }
+        else if (n < given)
+            value = std::move(args[n]);
         else
-            m_result = eval(*expr.else_branch);
-        return;
+            value = eval(*p.default_value);
+        m_state.scope->values.set(p.name, std::move(value));
     }
 
-    m_result = obj::make_object<obj::null_object>();
+    auto result = run_block(*expr.block);
+    if (m_state.control == flow::return_)
+        m_state.control = flow::none;
+    else if (m_state.control != flow::none)
+    {
+        m_state.control = flow::none;
+        panic("break and continue can only be used inside of a loop");
+    }
+    return result;
 }
 
-void interpreter::visit(ast::unary_expr const &expr)
+object_ref interpreter::call_function(object_ref const &callee, object_ref const &self, args_t args)
 {
-    auto v = eval(*expr.operand);
-    switch (expr.kind)
+    auto const &fn = static_cast<obj::function_object &>(*callee).fn;
+    /** the function could be redefined while it's running */
+    auto const keep = callee;
+    if (fn.expr)
+        return call_written(fn, self, std::move(args));
+
+    m_state.frames.push_back({&fn.name, m_state.pos});
+    struct leave
     {
-    case ast::unary_expr::op_kind::logical_not:
-        m_result = obj::make_object<obj::bool_object>(!obj::is_true(v));
-        return;
-    case ast::unary_expr::op_kind::address_accessor:
-    {
-        auto target = std::dynamic_pointer_cast<obj::struct_object>(v);
-        if (!target || !target->layout())
-            panic("& only works on extern structs");
-
-        auto pointer_ty = obj::get_type("pointer");
-        if (!pointer_ty)
-            panic("no struct pointer defined: {}", pointer_ty.error());
-
-        auto addr = static_cast<long>(reinterpret_cast<std::intptr_t>(target->data()));
-        auto res = pointer_ty.value()->call_method(
-            "new", {obj::make_object<obj::long_object>(addr), v}, *this);
-        if (!res)
-            panic("failed to create pointer: {}", res.error());
-
-        m_result = res.value();
-        return;
-    }
-    }
-    todo();
+        state &st;
+        ~leave()
+        {
+            st.pos = st.frames.back().call_site;
+            st.frames.pop_back();
+        }
+    } guard{m_state};
+    /** native code has no position */
+    auto const *pos = std::exchange(m_state.pos, nullptr);
+    (void)pos;
+    auto result = fn.native(*this, self, args);
+    return result ? result : obj::null();
 }
 
-void interpreter::visit(ast::array_expr const &expr)
+object_ref interpreter::call(object_ref const &callee, args_t args)
 {
-    auto values = to_objects(expr.values);
-    m_result = obj::make_object<obj::array_object>(values);
+    lock locked{*this};
+    switch (callee->kind())
+    {
+    case object_kind::function:
+        return call_function(callee, nullptr, std::move(args));
+
+    case object_kind::method:
+    {
+        auto const &m = static_cast<obj::method_object &>(*callee);
+        if (m.from_type && !m.fn().is_static && !args.empty())
+        {
+            /** car::get_engine(instance): the instance is the self, not the type */
+            auto *type = as<obj::type_object>(m.self);
+            if (args[0]->type()->is_a(type))
+            {
+                auto self = args[0];
+                args.erase(args.begin());
+                return call_function(m.function, self, std::move(args));
+            }
+        }
+        return call_function(m.function, m.self, std::move(args));
+    }
+
+    case object_kind::type:
+    {
+        auto *type = static_cast<obj::type_object *>(callee.get());
+        if (type->convert)
+            return type->convert(*this, callee, args);
+        return instantiate(type, std::move(args));
+    }
+
+    case object_kind::block:
+    {
+        auto const &b = static_cast<obj::block_object &>(*callee);
+        if (!args.empty())
+            panic("blocks don't have arguments");
+        return run_in(std::make_shared<scope>(b.env), *b.block);
+    }
+
+    case object_kind::string:
+        /** run from string */
+        if (auto *fn = m_state.scope ? m_state.scope->find(callee->to_str()) : nullptr)
+            if ((*fn)->kind() != object_kind::string)
+                return call(object_ref{*fn}, std::move(args));
+        panic("there's no function named {}", callee->to_str());
+
+    case object_kind::pointer:
+    {
+        /** a C function pointer */
+        auto const &p = static_cast<obj::pointer_object &>(*callee);
+        if (p.elem->kind != ffi::c_kind::function)
+            break;
+        if (!p.address)
+            panic("null function pointer");
+        ffi::cpp_function fn;
+        fn.name = "function pointer";
+        fn.sig = p.elem->sig;
+        return ffi::call_c(*this, fn, p.address, {}, args);
+    }
+
+    default:
+        break;
+    }
+    if (auto m = callee->type()->find_method("call"))
+        return call_function(m, callee, std::move(args));
+    panic("{} can't be called", callee->type()->name);
+}
+
+/** *p when p points to a struct, otherwise the object itself */
+static object_ref see_through(object_ref const &o)
+{
+    auto *p = as<obj::pointer_object>(o);
+    if (p && p->address && p->elem->is_struct() && p->elem->complete)
+        return ffi::from_c(p->address, p->elem, o);
+    return o;
+}
+
+static bool is_common_method(symbol name, object_ref const &method)
+{
+    auto *m = obj::types().object->methods.find(name);
+    return m && *m == method;
+}
+
+bool interpreter::dispatch_call(object_ref const &o, symbol name, args_t &args, object_ref &result)
+{
+    auto target = see_through(o);
+    auto method = target->type()->find_method(name);
+    if (target != o && (!method || is_common_method(name, method)))
+    {
+        target = o;
+        method = target->type()->find_method(name);
+    }
+    if (method && !(is_common_method(name, method) && find_member(target, name)))
+    {
+        result = call_function(method, target, std::move(args));
+        return true;
+    }
+    if (auto property = find_member(o, name))
+    {
+        result = call(property, std::move(args));
+        return true;
+    }
+    return false;
+}
+
+object_ref interpreter::call_method(object_ref const &self, symbol name, args_t args)
+{
+    lock locked{*this};
+    object_ref result;
+    if (!dispatch_call(self, name, args, result))
+        panic("method {} not found in {}", name.str(), self->type()->name);
+    return result;
+}
+
+void interpreter::visit(ast::call_expr const &expr)
+{
+    /** a.b(c) doesn't need to create a method object */
+    if (auto *member = dynamic_cast<ast::member_access_expr const *>(expr.callee.get()))
+    {
+        KPP_EVAL(o, *member->obj);
+        args_t args;
+        if (!eval_args(expr.args, args))
+            return;
+        m_state.pos = &member->pos;
+        object_ref result;
+        if (!dispatch_call(o, member->name, args, result))
+            panic("neither property nor method found for name {} in {}",
+                  member->name.str(),
+                  o->kind() == object_kind::type ? o->to_str() : o->type()->name);
+        m_result = std::move(result);
+        return;
+    }
+
+    KPP_EVAL(callee, *expr.callee);
+    args_t args;
+    if (!eval_args(expr.args, args))
+        return;
+    m_state.pos = &expr.pos;
+
+    if (dynamic_cast<ast::super_expr const *>(expr.callee.get()))
+        calling_super = static_cast<obj::method_object &>(*callee).fn().native != nullptr;
+    auto result = call(callee, std::move(args));
+    calling_super = false;
+    m_result = std::move(result);
+}
+
+void interpreter::visit(ast::super_expr const &expr)
+{
+    static symbol const super_self{"<super self>"}, super_type{"<super type>"};
+    static symbol const initialize{"initialize"}, init{"init"};
+    auto *self = m_state.scope->find(super_self);
+    auto *owner = m_state.scope->find(super_type);
+    if (!self || !owner)
+        panic("super can only be used in the methods of a struct");
+
+    auto *type = static_cast<obj::type_object &>(**owner).base;
+    bool const is_static = (*self)->kind() == object_kind::type;
+    auto method = type ? type->find_method(expr.name, is_static) : nullptr;
+    if (!method && expr.name == initialize)
+    {
+        /** a parent without constructor has nothing to do */
+        method = type && objc::native_base(type)
+                     ? type->find_method(init)
+                     : obj::native_function("initialize",
+                                            [](interpreter &, object_ref const &, args_t const &args)
+                                            {
+                                                check_args("super.initialize", args, 0, 0);
+                                                return obj::null();
+                                            });
+    }
+    if (!method)
+        panic("{} has no method {}", type ? type->name : "object", expr.name.str());
+    m_result = obj::make_object<obj::method_object>(*self, method);
+}
+
+/**** variables ****/
+
+object_ref interpreter::resolve(symbol name)
+{
+    if (auto *v = m_state.scope->find(name))
+        return *v;
+    if (auto it = m_types.find(name.str()); it != m_types.end())
+        return it->second->shared_from_this();
+    auto const &builtin = obj::types().by_name;
+    if (auto it = builtin.find(name.str()); it != builtin.end())
+        return it->second->shared_from_this();
+    return nullptr;
+}
+
+/** `let x: int[4]` starts with zeros, like a static variable in C */
+static object_ref zero_value(ffi::ctype_ref const &type)
+{
+    if (type->is_struct())
+        return type->is_std_string ? obj::string("")
+                                   : interpreter::current().instantiate(ffi::type_for(type), {});
+    std::vector<ffi::memory_block> zeros(type->size / sizeof(ffi::memory_block) + 1);
+    return ffi::from_c(zeros.data(), type);
+}
+
+void interpreter::visit(ast::var_decl_expr const &expr)
+{
+    object_ref value;
+    if (expr.val)
+    {
+        KPP_EVAL(v, *expr.val);
+        value = std::move(v);
+    }
+    else
+    {
+        auto text = annotation_text(expr.type);
+        auto named = resolve(text);
+        auto *type = named ? as<obj::type_object>(named) : nullptr;
+        if (type && type->layout)
+            value = instantiate(type, {});
+        else if (type && !ffi::builtin(text))
+            value = obj::null();
+        else
+            value = zero_value(ffi::parse_type(text));
+    }
+    m_state.scope->values.set(expr.name, value);
+    m_result = std::move(value);
+}
+
+void interpreter::visit(ast::identifier_expr const &expr)
+{
+    m_result = resolve(expr.name);
+    if (!m_result)
+        panic("undefined object or type {}", expr.name.str());
+}
+
+void interpreter::visit(ast::assignment_expr const &expr)
+{
+    auto combine = [&](object_ref const &old, object_ref const &value)
+    {
+        m_state.pos = &expr.pos;
+        return expr.op ? binary(*expr.op, old, value) : value;
+    };
+
+    if (auto *id = dynamic_cast<ast::identifier_expr const *>(expr.target.get()))
+    {
+        KPP_EVAL(value, *expr.val);
+        auto *var = m_state.scope->find(id->name);
+        m_state.pos = &expr.pos;
+        if (!var)
+            panic("undefined object: {}. Use `let` to create a variable", id->name.str());
+        auto result = combine(object_ref{*var}, value);
+        /** the operator may have created new variables */
+        *m_state.scope->find(id->name) = result;
+        m_result = std::move(result);
+        return;
+    }
+
+    if (auto *member = dynamic_cast<ast::member_access_expr const *>(expr.target.get()))
+    {
+        KPP_EVAL(o, *member->obj);
+        KPP_EVAL(value, *expr.val);
+        auto result = combine(expr.op ? get_member(o, member->name) : nullptr, value);
+        set_member(o, member->name, result);
+        m_result = std::move(result);
+        return;
+    }
+
+    if (auto *index = dynamic_cast<ast::index_access_expr const *>(expr.target.get()))
+    {
+        KPP_EVAL(o, *index->left);
+        KPP_EVAL(i, *index->index);
+        KPP_EVAL(value, *expr.val);
+        auto result = combine(expr.op ? get_index(o, i) : nullptr, value);
+        set_index(o, i, result);
+        m_result = std::move(result);
+        return;
+    }
+
+    auto const &ns = static_cast<ast::namespace_access_expr const &>(*expr.target);
+    KPP_EVAL(o, *ns.obj);
+    KPP_EVAL(value, *expr.val);
+    auto result = combine(expr.op ? static_member(o, ns.name) : nullptr, value);
+
+    object_ref *slot = nullptr;
+    if (auto *module = as<obj::module_object>(o))
+        slot = module->globals->values.find(ns.name);
+    else if (auto *type = as<obj::type_object>(o))
+        slot = type->find_static(ns.name);
+    if (!slot)
+        panic("{} has no member {}", o->to_str(), ns.name.str());
+    if (auto *var = as<obj::c_variable_object>(*slot))
+        var->keep_alive = ffi::store(var->address(), *var->ctype, result);
+    else
+        *slot = result;
+    m_result = std::move(result);
+}
+
+/**** members ****/
+
+object_ref interpreter::find_member(object_ref const &o, symbol name)
+{
+    auto v = o->get_property(name);
+    if (v || o->kind() != object_kind::type)
+        return v;
+    /** car.get_name() is about the type, not about its instances */
+    auto m = static_cast<obj::type_object &>(*o).find_method(name, true);
+    if (!m || (is_common_method(name, m) && !static_cast<obj::function_object &>(*m).fn.is_static))
+        return nullptr;
+    return obj::make_object<obj::method_object>(o, m, true);
+}
+
+object_ref interpreter::get_member(object_ref const &o, symbol name)
+{
+    lock locked{*this};
+    if (auto v = find_member(o, name))
+    {
+        if (auto *var = as<obj::c_variable_object>(v))
+            return ffi::from_c(var->address(), var->ctype, v);
+        return v;
+    }
+    auto target = see_through(o);
+    if (auto m = target->type()->find_method(name))
+        if (target == o || !is_common_method(name, m))
+            return obj::make_object<obj::method_object>(target, m);
+    if (auto m = o->type()->find_method(name))
+        return obj::make_object<obj::method_object>(o, m);
+    panic("neither property nor method found for name {} in {}", name.str(), o->type()->name);
+}
+
+void interpreter::set_member(object_ref const &o, symbol name, object_ref value)
+{
+    lock locked{*this};
+    if (!o->set_property(name, std::move(value)))
+        panic("property {} not defined in {}", name.str(), o->type()->name);
+}
+
+object_ref interpreter::static_member(object_ref const &o, symbol name)
+{
+    if (auto *module = as<obj::module_object>(o))
+    {
+        auto v = module->get_property(name);
+        if (!v)
+            panic("module {} has no member {}", module->path, name.str());
+        if (auto *var = as<obj::c_variable_object>(v))
+            return ffi::from_c(var->address(), var->ctype, v);
+        return v;
+    }
+
+    auto *type = as<obj::type_object>(o);
+    if (!type)
+        panic("'::' can only be used on types and modules, not on {}", o->type()->name);
+    if (auto *v = type->find_static(name))
+    {
+        if (auto *var = as<obj::c_variable_object>(*v))
+            return ffi::from_c(var->address(), var->ctype, *v);
+        return *v;
+    }
+    if (auto m = type->find_method(name, true))
+        return obj::make_object<obj::method_object>(o, m, true);
+    panic("neither static property nor static method found for name {} in {}",
+          name.str(),
+          type->name);
+}
+
+void interpreter::visit(ast::member_access_expr const &expr)
+{
+    KPP_EVAL(o, *expr.obj);
+    m_state.pos = &expr.pos;
+    m_result = get_member(o, expr.name);
+}
+
+void interpreter::visit(ast::namespace_access_expr const &expr)
+{
+    KPP_EVAL(o, *expr.obj);
+    m_state.pos = &expr.pos;
+    m_result = static_member(o, expr.name);
+}
+
+/** accepts negative indexes, counted from the end */
+static std::size_t check_index(object_ref const &index, std::size_t size)
+{
+    long long i = 0;
+    if ((index->kind() != object_kind::int_ && index->kind() != object_kind::long_) ||
+        !obj::to_integer(index, i))
+        panic("the index must be an integer, not {}", index->type()->name);
+    auto const real = i < 0 ? i + static_cast<long long>(size) : i;
+    if (real < 0 || static_cast<std::size_t>(real) >= size)
+        panic("index out of bounds: {}, the size is {}", i, size);
+    return static_cast<std::size_t>(real);
+}
+
+static std::byte *element_address(obj::pointer_object const &p, object_ref const &index)
+{
+    long long i = 0;
+    if (!obj::to_integer(index, i))
+        panic("the index must be an integer, not {}", index->type()->name);
+    if (!p.address)
+        panic("null pointer dereference");
+    if (p.elem->size == 0)
+        panic("{} has no elements, use cast to give it a type", ffi::pointer_to(p.elem)->declare());
+    return static_cast<std::byte *>(p.address) + i * static_cast<long long>(p.elem->size);
+}
+
+object_ref interpreter::get_index(object_ref const &o, object_ref const &index)
+{
+    lock locked{*this};
+    static symbol const at{"at"};
+    /** builtins extended with `struct array do work at ...` use their own */
+    if (o->type() == obj::types().array || o->type() == obj::types().string ||
+        o->type() == obj::types().map || o->type() == obj::types().pointer)
+        switch (o->kind())
+        {
+        case object_kind::array:
+        {
+            auto &values = static_cast<obj::array_object &>(*o).values;
+            return values[check_index(index, values.size())];
+        }
+        case object_kind::string:
+        {
+            auto &s = static_cast<obj::string_object &>(*o).value;
+            return obj::string(std::string(1, s[check_index(index, s.size())]));
+        }
+        case object_kind::map:
+        {
+            auto *v = static_cast<obj::map_object &>(*o).find(index);
+            return v ? *v : obj::null();
+        }
+        case object_kind::pointer:
+        {
+            auto &p = static_cast<obj::pointer_object &>(*o);
+            auto *address = element_address(p, index);
+            /** C++ containers have their own operator[] */
+            if (!p.elem->is_struct() || !ffi::type_for(p.elem)->find_method(at))
+                return ffi::from_c(address, p.elem, o);
+            break;
+        }
+        default:
+            break;
+        }
+    object_ref result;
+    args_t args{index};
+    if (!dispatch_call(o, at, args, result))
+        panic("Method 'at(idx)' not found for {}", o->type()->name);
+    return result;
+}
+
+void interpreter::set_index(object_ref const &o, object_ref const &index, object_ref value)
+{
+    lock locked{*this};
+    static symbol const set_at{"set_at"};
+    switch (o->kind())
+    {
+    case object_kind::array:
+    {
+        auto &values = static_cast<obj::array_object &>(*o).values;
+        std::swap(values[check_index(index, values.size())], value);
+        return;
+    }
+    case object_kind::map:
+        static_cast<obj::map_object &>(*o).set(index, std::move(value));
+        return;
+    case object_kind::string:
+    {
+        auto &s = static_cast<obj::string_object &>(*o).value;
+        auto const text = value->to_str();
+        if (text.size() != 1)
+            panic("only one character can be assigned to a position of a string");
+        s[check_index(index, s.size())] = text[0];
+        return;
+    }
+    case object_kind::pointer:
+    {
+        auto &p = static_cast<obj::pointer_object &>(*o);
+        auto *address = element_address(p, index);
+        p.keep_alive[static_cast<std::size_t>(address - static_cast<std::byte *>(p.address))] =
+            ffi::store(address, *p.elem, value);
+        return;
+    }
+    default:
+        break;
+    }
+    object_ref result;
+    args_t args{index, std::move(value)};
+    if (!dispatch_call(o, set_at, args, result))
+        panic("Method 'set_at(idx, value)' not found for {}", o->type()->name);
 }
 
 void interpreter::visit(ast::index_access_expr const &expr)
 {
-    auto left = eval(*expr.left);
-    auto index = eval(*expr.index);
-    if (!left->get_method("at"))
-        panic("Method 'at(idx)' not found for {}", left->get_name());
+    KPP_EVAL(left, *expr.left);
+    KPP_EVAL(index, *expr.index);
+    m_state.pos = &expr.pos;
+    m_result = get_index(left, index);
+}
 
-    auto ret = left->call_method("at", {index}, *this);
-    if (!ret.has_value())
-        panic("Can't call method 'at(idx)' for {}: {}", left->get_name(), ret.error());
+/**** operators ****/
 
-    m_result = ret.value();
-    return;
+static bool is_number(object_ref const &o)
+{
+    return o->kind() == object_kind::int_ || o->kind() == object_kind::long_ ||
+           o->kind() == object_kind::double_;
+}
+
+using op = ast::binary_expr::op_kind;
+
+/** an int that doesn't fit becomes a long; a long that doesn't fit wraps around, like in C */
+static object_ref arithmetic(op kind, object_ref const &a, object_ref const &b)
+{
+    if (a->kind() == object_kind::double_ || b->kind() == object_kind::double_)
+    {
+        double x = 0, y = 0;
+        obj::to_real(a, x);
+        obj::to_real(b, y);
+        switch (kind)
+        {
+        case op::add:
+            return obj::real(x + y);
+        case op::sub:
+            return obj::real(x - y);
+        case op::mul:
+            return obj::real(x * y);
+        case op::div:
+            return obj::real(x / y);
+        case op::mod:
+            return obj::real(std::fmod(x, y));
+        default:
+            panic("the operator {} needs integers", ast::binary_expr::op_text(kind));
+        }
+    }
+
+    long long x = 0, y = 0;
+    obj::to_integer(a, x);
+    obj::to_integer(b, y);
+    auto const ux = static_cast<unsigned long long>(x);
+    auto const uy = static_cast<unsigned long long>(y);
+    auto const is_long = a->kind() == object_kind::long_ || b->kind() == object_kind::long_;
+    auto make = [is_long](unsigned long long v)
+    {
+        auto const r = static_cast<long long>(v);
+        return is_long ? obj::long_integer(static_cast<long>(r)) : obj::number(r);
+    };
+    auto shift = [&]
+    {
+        if (y < 0 || y > 63)
+            panic("invalid shift by {}", y);
+        return uy;
+    };
+    switch (kind)
+    {
+    case op::add:
+        return make(ux + uy);
+    case op::sub:
+        return make(ux - uy);
+    case op::mul:
+        return make(ux * uy);
+    case op::div:
+        if (y == 0)
+            panic("division by zero");
+        return make(y == -1 ? 0 - ux : static_cast<unsigned long long>(x / y));
+    case op::mod:
+        if (y == 0)
+            panic("modulo by zero");
+        return make(y == -1 ? 0 : static_cast<unsigned long long>(x % y));
+    case op::bit_and:
+        return make(ux & uy);
+    case op::bit_or:
+        return make(ux | uy);
+    case op::bit_xor:
+        return make(ux ^ uy);
+    case op::shift_left:
+        return make(ux << shift());
+    case op::shift_right:
+        return make(static_cast<unsigned long long>(x >> shift()));
+    default:
+        panic("invalid operator");
+    }
+}
+
+static int compare_numbers(object_ref const &a, object_ref const &b)
+{
+    if (a->kind() == object_kind::double_ || b->kind() == object_kind::double_)
+    {
+        double x = 0, y = 0;
+        obj::to_real(a, x);
+        obj::to_real(b, y);
+        return x < y ? -1 : x > y ? 1 : x == y ? 0 : 2; // 2: nan
+    }
+    long long x = 0, y = 0;
+    obj::to_integer(a, x);
+    obj::to_integer(b, y);
+    return x < y ? -1 : x > y;
+}
+
+bool interpreter::equals(object_ref const &a, object_ref const &b)
+{
+    lock locked{*this};
+    static symbol const method{"equals"};
+    if (is_number(a) && is_number(b))
+        return compare_numbers(a, b) == 0;
+    if (a == b)
+        return true;
+    if (a->kind() == object_kind::pointer || b->kind() == object_kind::pointer)
+    {
+        auto address = [](object_ref const &o) -> void const *
+        {
+            auto *p = as<obj::pointer_object>(o);
+            auto *s = as<obj::struct_object>(o);
+            if (p)
+                return p->address;
+            if (s && s->data)
+                return s->data;
+            return o->kind() == object_kind::null ? nullptr : static_cast<void const *>(o.get());
+        };
+        return address(a) == address(b);
+    }
+    if (auto m = a->type()->find_method(method))
+        return obj::is_true(call_function(m, a, {b}));
+    if (a->kind() != b->kind())
+        return false;
+
+    check_stack();
+    switch (a->kind())
+    {
+    case object_kind::string:
+        return static_cast<obj::string_object &>(*a).value ==
+               static_cast<obj::string_object &>(*b).value;
+    case object_kind::array:
+    {
+        auto const &x = static_cast<obj::array_object &>(*a).values;
+        auto const &y = static_cast<obj::array_object &>(*b).values;
+        if (x.size() != y.size())
+            return false;
+        for (std::size_t i = 0; i < x.size() && i < y.size(); ++i)
+            if (!equals(x[i], y[i]))
+                return false;
+        return true;
+    }
+    case object_kind::map:
+    {
+        auto &x = static_cast<obj::map_object &>(*a);
+        auto &y = static_cast<obj::map_object &>(*b);
+        if (x.entries().size() != y.entries().size())
+            return false;
+        for (auto const &[k, v] : x.entries())
+        {
+            auto *other = y.find(k);
+            if (!other || !equals(v, *other))
+                return false;
+        }
+        return true;
+    }
+    case object_kind::method:
+    {
+        auto const &x = static_cast<obj::method_object &>(*a);
+        auto const &y = static_cast<obj::method_object &>(*b);
+        return x.self == y.self && x.function == y.function;
+    }
+    case object_kind::objc:
+        return objc::id_of(a) == objc::id_of(b);
+    default:
+        return false;
+    }
+}
+
+bool interpreter::less_than(object_ref const &a, object_ref const &b)
+{
+    lock locked{*this};
+    static symbol const method{"less_than"};
+    if (is_number(a) && is_number(b))
+        return compare_numbers(a, b) == -1;
+    if (a->kind() == object_kind::string && b->kind() == object_kind::string)
+        return static_cast<obj::string_object &>(*a).value <
+               static_cast<obj::string_object &>(*b).value;
+    args_t args{b};
+    object_ref result;
+    if (!a->type()->find_method(method) || !dispatch_call(a, method, args, result))
+        panic("can't compare {} with {}", a->type()->name, b->type()->name);
+    return obj::is_true(result);
+}
+
+object_ref interpreter::binary(op kind, object_ref const &a, object_ref const &b)
+{
+    lock locked{*this};
+    switch (kind)
+    {
+    case op::equals:
+        return obj::boolean(equals(a, b));
+    case op::not_equals:
+        return obj::boolean(!equals(a, b));
+    case op::less_than:
+        return obj::boolean(less_than(a, b));
+    case op::greater_than:
+        return obj::boolean(less_than(b, a));
+    /** nan isn't less, greater nor equal to anything */
+    case op::less_than_or_equal:
+        if (is_number(a) && is_number(b))
+            return obj::boolean(compare_numbers(a, b) <= 0);
+        return obj::boolean(!less_than(b, a));
+    case op::greater_than_or_equal:
+        if (is_number(a) && is_number(b))
+            return obj::boolean(compare_numbers(b, a) <= 0);
+        return obj::boolean(!less_than(a, b));
+    default:
+        break;
+    }
+
+    if (is_number(a) && is_number(b))
+        return arithmetic(kind, a, b);
+    if (is_number(a) && kind == op::add && b->kind() == object_kind::string)
+        return obj::string(to_string(a) + b->to_str());
+    if (is_number(a))
+        panic("can't use {} between {} and {}",
+              ast::binary_expr::op_text(kind),
+              a->type()->name,
+              b->type()->name);
+
+    auto const name = ast::binary_expr::op_method(kind);
+    args_t args{b};
+    object_ref result;
+    if (!dispatch_call(a, name, args, result))
+        panic("Method '{}(other)' not found for {}", name.str(), a->type()->name);
+    return result;
+}
+
+void interpreter::visit(ast::binary_expr const &expr)
+{
+    KPP_EVAL(left, *expr.left);
+    KPP_EVAL(right, *expr.right);
+    m_state.pos = &expr.pos;
+    m_result = binary(expr.kind, left, right);
+}
+
+void interpreter::visit(ast::logical_expr const &expr)
+{
+    /** like || in other dynamic languages, the result is one of the values */
+    KPP_EVAL(left, *expr.left);
+    if (obj::is_true(left) != expr.is_and)
+    {
+        m_result = std::move(left);
+        return;
+    }
+    KPP_EVAL(right, *expr.right);
+    m_result = std::move(right);
+}
+
+object_ref interpreter::make_reference(ast::expr const &target)
+{
+    auto reference = [](auto get, auto set)
+    {
+        return obj::make_object<obj::reference_object>(get, set);
+    };
+
+    if (auto *id = dynamic_cast<ast::identifier_expr const *>(&target))
+        if (m_state.scope->find(id->name))
+        {
+            auto scope = m_state.scope;
+            auto name = id->name;
+            return reference(
+                [scope, name]
+                {
+                    return *scope->find(name);
+                },
+                [scope, name](object_ref v)
+                {
+                    *scope->find(name) = std::move(v);
+                });
+        }
+
+    if (auto *member = dynamic_cast<ast::member_access_expr const *>(&target))
+    {
+        auto o = eval(*member->obj);
+        auto view = see_through(o);
+        if (auto *s = as<obj::struct_object>(view); s && s->layout)
+            if (auto f = s->layout->find_field(member->name.str()))
+            {
+                if (f->bit_width)
+                    panic("bit-fields have no address");
+                return obj::make_object<obj::pointer_object>(s->data + f->offset, f->type, view);
+            }
+        auto name = member->name;
+        return reference(
+            [this, o, name]
+            {
+                return get_member(o, name);
+            },
+            [this, o, name](object_ref v)
+            {
+                set_member(o, name, std::move(v));
+            });
+    }
+
+    if (auto *access = dynamic_cast<ast::index_access_expr const *>(&target))
+    {
+        auto o = eval(*access->left);
+        auto index = eval(*access->index);
+        if (auto *p = as<obj::pointer_object>(o))
+            return obj::make_object<obj::pointer_object>(element_address(*p, index), p->elem, o);
+        return reference(
+            [this, o, index]
+            {
+                return get_index(o, index);
+            },
+            [this, o, index](object_ref v)
+            {
+                set_index(o, index, std::move(v));
+            });
+    }
+    return nullptr;
+}
+
+void interpreter::visit(ast::unary_expr const &expr)
+{
+    using kind = ast::unary_expr::op_kind;
+    KPP_EVAL(v, *expr.operand);
+    m_state.pos = &expr.pos;
+
+    switch (expr.kind)
+    {
+    case kind::logical_not:
+        m_result = obj::boolean(!obj::is_true(v));
+        return;
+
+    case kind::negate:
+        if (is_number(v))
+            m_result = v->kind() == object_kind::double_
+                           ? obj::real(-static_cast<obj::double_object &>(*v).value)
+                           : arithmetic(op::sub, obj::integer(0), v);
+        else
+            m_result = call_method(v, "negate", {});
+        return;
+
+    case kind::bit_not:
+        if (v->kind() == object_kind::int_ || v->kind() == object_kind::long_)
+            m_result = arithmetic(op::bit_xor, v, obj::integer(-1));
+        else
+            m_result = call_method(v, "bit_not", {});
+        return;
+
+    case kind::address_accessor:
+        if (auto *s = as<obj::struct_object>(v); s && s->layout)
+        {
+            m_result = obj::make_object<obj::pointer_object>(s->data, s->layout, v);
+            return;
+        }
+        m_result = make_reference(*expr.operand);
+        if (!m_result)
+            panic("& only works on variables, fields, elements and structs with typed fields");
+        return;
+    }
+}
+
+/**** control flow ****/
+
+void interpreter::visit(ast::return_expr const &expr)
+{
+    object_ref value = obj::null();
+    if (expr.val)
+    {
+        KPP_EVAL(v, *expr.val);
+        value = std::move(v);
+    }
+    m_state.control = flow::return_;
+    m_result = std::move(value);
+}
+
+void interpreter::visit(ast::loop_control_expr const &expr)
+{
+    m_state.control = expr.is_break ? flow::break_ : flow::continue_;
+    m_result = obj::null();
+}
+
+void interpreter::visit(ast::conditional_expr const &expr)
+{
+    auto run = [this](ast::block_expr const &block)
+    {
+        return block.needs_scope ? run_in(std::make_shared<scope>(m_state.scope), block)
+                                 : run_block(block);
+    };
+
+    if (expr.cond_kind == ast::conditional_expr::kind::cond_while)
+    {
+        object_ref last = obj::null();
+        while (true)
+        {
+            KPP_EVAL(cond, *expr.cond);
+            if (!obj::is_true(cond))
+                break;
+            last = run(*expr.then_block);
+            if (m_state.control == flow::return_)
+                break;
+            if (std::exchange(m_state.control, flow::none) == flow::break_)
+                break;
+        }
+        m_result = std::move(last);
+        return;
+    }
+
+    KPP_EVAL(cond, *expr.cond);
+    if (obj::is_true(cond))
+        m_result = run(*expr.then_block);
+    else if (!expr.else_branch)
+        m_result = obj::null();
+    else if (auto *block = dynamic_cast<ast::block_expr const *>(expr.else_branch.get()))
+        m_result = run(*block);
+    else
+        m_result = eval(*expr.else_branch);
+}
+
+static std::size_t utf8_length(char c)
+{
+    auto const u = static_cast<unsigned char>(c);
+    return u < 0xC0 ? 1 : u < 0xE0 ? 2 : u < 0xF0 ? 3 : 4;
+}
+
+void interpreter::visit(ast::for_expr const &expr)
+{
+    object_ref last = obj::null();
+
+    /** returns false to stop */
+    auto step = [&](object_ref first, object_ref second)
+    {
+        auto env = std::make_shared<scope>(m_state.scope);
+        if (expr.second)
+        {
+            env->values.set(expr.var, std::move(first));
+            env->values.set(*expr.second, std::move(second));
+        }
+        else
+            env->values.set(expr.var, second ? std::move(second) : std::move(first));
+        last = run_in(std::move(env), *expr.block);
+        if (m_state.control == flow::return_)
+            return false;
+        return std::exchange(m_state.control, flow::none) != flow::break_;
+    };
+    auto finish = [&]
+    {
+        m_result = std::move(last);
+    };
+
+    if (auto *range = dynamic_cast<ast::range_expr const *>(expr.iterable.get()))
+    {
+        KPP_EVAL(from, *range->from);
+        KPP_EVAL(to, *range->to);
+        long long a = 0, b = 0;
+        if (!obj::to_integer(from, a) || !obj::to_integer(to, b))
+            panic("ranges only work with integers");
+        for (auto const start = a; a < b; ++a)
+            if (!step(obj::number(a - start), obj::number(a)))
+                break;
+        return finish();
+    }
+
+    KPP_EVAL(values, *expr.iterable);
+    switch (values->kind())
+    {
+    case object_kind::array:
+    {
+        /** the size is always checked, because the block may change the array */
+        auto &list = static_cast<obj::array_object &>(*values).values;
+        for (std::size_t i = 0; i < list.size(); ++i)
+            if (!step(obj::number(static_cast<long long>(i)), list[i]))
+                break;
+        return finish();
+    }
+    case object_kind::map:
+    {
+        auto const entries = static_cast<obj::map_object &>(*values).entries();
+        for (auto const &[k, v] : entries)
+            if (!step(k, expr.second ? v : nullptr))
+                break;
+        return finish();
+    }
+    case object_kind::string:
+    {
+        auto const text = static_cast<obj::string_object &>(*values).value;
+        long long index = 0;
+        for (std::size_t i = 0; i < text.size();)
+        {
+            auto const size = utf8_length(text[i]);
+            if (!step(obj::number(index++), obj::string(text.substr(i, size))))
+                break;
+            i += size;
+        }
+        return finish();
+    }
+    default:
+        break;
+    }
+
+    /** anything with size() and at(i) */
+    static symbol const size{"size"}, at{"at"};
+    if (!values->type()->find_method(size) || !values->type()->find_method(at))
+        panic("can't iterate over {}: it needs the methods size(self) and at(self, i)",
+              values->type()->name);
+    for (long long i = 0;; ++i)
+    {
+        long long count = 0;
+        if (!obj::to_integer(call_method(values, size, {}), count) || i >= count)
+            break;
+        auto index = obj::number(i);
+        if (!step(index, call_method(values, at, {index})))
+            break;
+    }
+    finish();
+}
+
+void interpreter::visit(ast::try_expr const &expr)
+{
+    auto const old_scope = m_state.scope;
+    auto const frames = m_state.frames.size();
+    object_ref error;
+    try
+    {
+        m_result = run_in(std::make_shared<scope>(m_state.scope), *expr.block);
+        return;
+    }
+    catch (script_error const &e)
+    {
+        error = e.value ? e.value : obj::make_object<obj::error_object>(e.what(), e.trace);
+    }
+    m_state.scope = old_scope;
+    m_state.frames.resize(frames);
+    m_state.control = flow::none;
+
+    auto env = std::make_shared<scope>(m_state.scope);
+    if (expr.var)
+        env->values.set(*expr.var, error);
+    m_result = run_in(std::move(env), *expr.handler);
+}
+
+void interpreter::visit(ast::throw_expr const &expr)
+{
+    KPP_EVAL(v, *expr.val);
+    m_state.pos = &expr.pos;
+    auto message = to_string(v);
+    m_state.pos = &expr.pos;
+    script_error error{message, v};
+    if (auto *e = as<obj::error_object>(v); e && e->trace.empty())
+        e->trace = error.trace;
+    throw error;
+}
+
+/**** collections ****/
+
+void interpreter::visit(ast::range_expr const &expr)
+{
+    KPP_EVAL(from, *expr.from);
+    KPP_EVAL(to, *expr.to);
+    long long a = 0, b = 0;
+    if (!obj::to_integer(from, a) || !obj::to_integer(to, b))
+        panic("ranges only work with integers");
+    args_t values;
+    for (; a < b; ++a)
+        values.push_back(obj::number(a));
+    m_result = obj::array(std::move(values));
+}
+
+void interpreter::visit(ast::array_expr const &expr)
+{
+    args_t values;
+    if (eval_args(expr.values, values))
+        m_result = obj::array(std::move(values));
+}
+
+void interpreter::visit(ast::map_expr const &expr)
+{
+    auto map = obj::make_object<obj::map_object>();
+    for (auto const &[k, v] : expr.entries)
+    {
+        KPP_EVAL(key, *k);
+        KPP_EVAL(value, *v);
+        map->set(key, value);
+    }
+    m_result = map;
+}
+
+/**** structs ****/
+
+std::string interpreter::annotation_text(ast::type_annotation const &type)
+{
+    return type.computed ? directive_text(*type.computed) : type.text;
+}
+
+std::shared_ptr<ffi::signature> interpreter::annotated_signature(function const &fn)
+{
+    if (fn.sig)
+        return fn.sig;
+    if (!fn.expr)
+        panic("{} can't be called from C", fn.name);
+    std::vector<std::string> params;
+    for (auto const &p : fn.expr->params)
+    {
+        if (!p.type || p.rest)
+            panic("C needs to know the types of {}: declare them, `work {}(a: int) -> int`, or use "
+                  "callback(\"int (int)\", fn)",
+                  fn.name.empty() ? "this function" : fn.name,
+                  fn.name);
+        params.push_back(annotation_text(p.type));
+    }
+    return std::make_shared<ffi::signature>(ffi::make_signature(
+        fn.expr->ret_type ? annotation_text(fn.expr->ret_type) : "void", params));
+}
+
+object_ref interpreter::construct(obj::type_object *type)
+{
+    for (auto *t = type; t; t = t->base)
+        if (t->allocate)
+            return t->allocate(type);
+    return obj::make_object<obj::struct_object>(type);
+}
+
+void interpreter::init_fields(object_ref const &ins, obj::type_object *type)
+{
+    if (type->base)
+        init_fields(ins, type->base);
+    if (type->fields.empty())
+        return;
+    auto old = std::exchange(m_state.scope, type->env);
+    struct restore
+    {
+        state &st;
+        scope_ref &old;
+        ~restore()
+        {
+            st.scope = std::move(old);
+        }
+    } guard{m_state, old};
+    for (auto const &f : type->fields)
+    {
+        /** each instance has its own defaults, so `let items = []` isn't shared */
+        if (f.in_memory)
+        {
+            if (f.default_value)
+                ins->set_property(f.name, eval(*f.default_value));
+        }
+        else
+            ins->define_slot(f.name, f.default_value ? eval(*f.default_value) : obj::null());
+    }
+}
+
+object_ref interpreter::instantiate(obj::type_object *type, args_t args)
+{
+    lock locked{*this};
+    static symbol const initialize{"initialize"}, init{"init"};
+    /** extern structs are just memory, there's nothing to inherit from int */
+    for (auto *t = type; t; t = t->base)
+        if (t->convert && !t->allocate)
+            return t->convert(*this, type->shared_from_this(), args);
+
+    bool const is_objc = objc::native_base(type) != nullptr;
+    auto ins = is_objc ? objc::allocate(type) : construct(type);
+    init_fields(ins, type);
+
+    if (auto m = type->find_method(initialize))
+    {
+        call_function(m, ins, std::move(args));
+        return ins;
+    }
+    if (is_objc)
+        return call_method(ins, init, std::move(args));
+    if (args.empty())
+        return ins;
+    if (auto *array = as<obj::array_object>(ins))
+    {
+        array->values = std::move(args);
+        return ins;
+    }
+
+    /** extern structs receive all the fields */
+    auto const fields = ins->list_properties();
+    if (!type->is_extern)
+        panic("{} has no initialize method, but new received {} arguments",
+              type->name,
+              args.size());
+    if (args.size() != fields.size())
+        panic("{} expects {} fields, got {}", type->name, fields.size(), args.size());
+    for (std::size_t i = 0; i < args.size(); ++i)
+        set_member(ins, fields[i], args[i]);
+    return ins;
+}
+
+/** the C type of a field, or null if it isn't one. The names that exist in both (string, object)
+ *  are only from C in extern structs */
+static ffi::ctype_ref field_type(std::string const &text, bool is_extern)
+{
+    if (is_extern)
+        return ffi::parse_type(text);
+    if (text == "string" || text == "object")
+        return nullptr;
+    if (auto t = ffi::types().find(text))
+        return t;
+    if (text.find_first_of("*[( ") != std::string::npos)
+        return ffi::parse_type(text);
+    return nullptr;
+}
+
+static bool is_constant_name(std::string const &name)
+{
+    bool letters = false;
+    for (char c : name)
+    {
+        if (std::islower(static_cast<unsigned char>(c)))
+            return false;
+        letters |= std::isupper(static_cast<unsigned char>(c)) != 0;
+    }
+    return letters;
+}
+
+void interpreter::visit(ast::struct_expr const &expr)
+{
+    auto const name = expr.computed_name ? directive_text(*expr.computed_name) : expr.name;
+
+    obj::type_object *base = obj::types().object;
+    if (expr.base)
+    {
+        KPP_EVAL(b, *expr.base);
+        m_state.pos = &expr.pos;
+        base = as<obj::type_object>(b);
+        if (!base)
+            panic("{} can't inherit from {}, it isn't a struct", name, b->type()->name);
+        if (base == obj::types().type || base == obj::types().null ||
+            (base->convert && !base->allocate) ||
+            (!base->allocate && obj::types().by_name.contains(base->name) &&
+             obj::types().by_name.at(base->name) == base && base != obj::types().object))
+            panic("{} can't inherit from {}", name, base->name);
+    }
+
+    /** `struct array do ... end` adds methods to the built-in type */
+    auto const &builtin = obj::types().by_name;
+    auto it = builtin.find(name);
+    bool const extends = it != builtin.end() && !expr.base && !expr.is_extern;
+    auto *type = extends ? it->second : obj::make_type(name, base);
+    auto self = type->shared_from_this();
+    if (!extends)
+    {
+        type->env = m_state.scope;
+        type->is_extern = expr.is_extern;
+    }
+
+    /** ---- memory ---- */
+    bool has_types = false;
+    for (auto const &e : expr.block->body)
+        if (auto *var = dynamic_cast<ast::var_decl_expr const *>(e.get()))
+            has_types |= static_cast<bool>(var->type);
+    if (extends && has_types)
+        panic("built-in types can't have new fields");
+
+    ffi::ctype_ref layout;
+    if (has_types)
+    {
+        /** registered now, because a field can point to the same struct */
+        layout = ffi::new_struct(name, expr.is_union);
+        layout->script_type = type;
+    }
+    auto registry = [&](ffi::ctype_ref const &t)
+    {
+        ffi::types().define(name, t);
+        ffi::types().define((expr.is_union ? "union " : "struct ") + name, t);
+    };
+    auto const previous = ffi::types().find(name);
+    if (layout)
+        registry(layout);
+
+    for (auto const &e : expr.block->body)
+    {
+        m_state.pos = &e->pos;
+        if (auto *fn = dynamic_cast<ast::function_expr const *>(e.get()))
+        {
+            type->methods.set(fn->name, make_function(*fn, m_state.scope, type));
+            continue;
+        }
+
+        auto const &var = static_cast<ast::var_decl_expr const &>(*e);
+        auto const field_name =
+            var.computed_name ? directive_text(*var.computed_name) : var.name.str();
+        if (!expr.is_extern && is_constant_name(field_name))
+        {
+            type->static_properties.set(field_name, var.val ? eval(*var.val) : obj::null());
+            continue;
+        }
+        if (extends)
+            panic("built-in types can't have new fields");
+
+        ffi::ctype_ref ctype;
+        if (var.type)
+            ctype = field_type(annotation_text(var.type), expr.is_extern);
+        else if (expr.is_extern)
+            panic("the field {} of an extern struct needs a type", field_name);
+        if (ctype)
+        {
+            if (ctype->kind == ffi::c_kind::void_ || ctype->kind == ffi::c_kind::function)
+                panic("invalid type {} for field {}.{}", ctype->declare(), name, field_name);
+            if (ctype->by_address)
+                panic("field {}.{}: C++ classes can only be used through pointers",
+                      name,
+                      field_name);
+            layout->fields.push_back({field_name, ctype, 0, 0, 0});
+        }
+        type->fields.push_back({field_name, var.val.get(), ctype != nullptr});
+    }
+
+    if (base->layout && !(layout && !layout->fields.empty()))
+        layout = base->layout; // the same memory, with more methods
+    else if (layout && !layout->fields.empty())
+    {
+        if (base->layout)
+        {
+            if (expr.is_union)
+                panic("a union can't inherit");
+            layout->fields.insert(layout->fields.begin(), {"", base->layout, 0, 0, 0});
+            layout->by_address = base->layout->by_address;
+        }
+        ffi::compute_layout(*layout);
+    }
+    else
+    {
+        /** none of the types was from C */
+        if (layout)
+            registry(previous);
+        layout = nullptr;
+    }
+    if (!extends)
+        type->layout = layout;
+
+    if (!extends)
+    {
+        if (objc::native_base(base))
+        {
+            objc::register_subclass(*this, type);
+            type->define_method(
+                "new",
+                [](interpreter &in, object_ref const &self, args_t const &args)
+                {
+                    return in.instantiate(static_cast<obj::type_object *>(self.get()), args);
+                },
+                true);
+        }
+        define_type(name, type);
+        m_state.scope->values.set(name, self);
+    }
+    m_result = std::move(self);
+}
+
+void interpreter::visit(ast::namespace_expr const &expr)
+{
+    /** opening it again adds more things */
+    std::shared_ptr<obj::module_object> module;
+    if (auto *v = m_state.scope->values.find(expr.name); v && as<obj::module_object>(*v))
+        module = std::static_pointer_cast<obj::module_object>(*v);
+    else
+    {
+        module = obj::make_object<obj::module_object>(expr.name.str(), m_state.scope);
+        m_state.scope->values.set(expr.name, module);
+    }
+    run_in(module->globals, *expr.block);
+    m_result = module;
+}
+
+/**** text ****/
+
+std::string interpreter::to_string(object_ref const &o)
+{
+    lock locked{*this};
+    static symbol const to_str{"to_str"};
+
+    /** written by the user */
+    if (o->kind() != object_kind::type)
+        if (auto m = o->type()->find_method(to_str); m && !is_common_method(to_str, m))
+        {
+            auto text = call_function(m, o, {});
+            if (text->kind() == object_kind::string)
+                return text->to_str();
+            return to_string(text);
+        }
+
+    return default_string(o);
+}
+
+std::string interpreter::default_string(object_ref const &o)
+{
+    bool const nested =
+        o->kind() == object_kind::array || o->kind() == object_kind::map ||
+        o->kind() == object_kind::struct_;
+    if (!nested)
+        return o->to_str();
+    if (std::find(m_printing.begin(), m_printing.end(), o.get()) != m_printing.end())
+        return "...";
+    check_stack();
+    m_printing.push_back(o.get());
+    struct pop
+    {
+        std::vector<object const *> &list;
+        ~pop()
+        {
+            list.pop_back();
+        }
+    } guard{m_printing};
+
+    auto show = [this](object_ref const &v)
+    {
+        return v->kind() == object_kind::string ? v->repr() : to_string(v);
+    };
+    std::string out;
+    if (auto *array = as<obj::array_object>(o))
+    {
+        auto const values = array->values;
+        for (auto const &v : values)
+            out += (out.empty() ? "" : ", ") + show(v);
+        return "[" + out + "]";
+    }
+    if (auto *map = as<obj::map_object>(o))
+    {
+        auto const entries = map->entries();
+        for (auto const &[k, v] : entries)
+            out += (out.empty() ? "" : ", ") + show(k) + ": " + show(v);
+        return out.empty() ? "[:]" : "[" + out + "]";
+    }
+    for (auto const &name : o->list_properties())
+        out += (out.empty() ? " " : ", ") + name + " = " + show(o->get_property(name));
+    return o->type()->name + " {" + out + " }";
 }
 
 } // namespace kpp

@@ -1,70 +1,94 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #pragma once
 
-#include <cstdlib>
+#include <cstdint>
 #include <format>
-#include <iostream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
-namespace kpp::error
+namespace kpp
 {
 
-struct __file_info
+struct object;
+
+/** Where something is in the source code. `file` is interned, so it never dangles */
+struct source_pos
 {
-    __file_info(const char *fl, const char *fc, int l)
-        : file{fl},
-          func{fc},
-          line{l}
+    std::string const *file = nullptr;
+    std::uint32_t line = 0;
+    std::uint32_t column = 0;
+
+    std::string to_string() const
     {
+        if (!file)
+            return "<native>";
+        return std::format("{}:{}:{}", *file, line, column);
     }
-    const char *file;
-    const char *func;
-    int line;
 };
 
-[[noreturn]]
-static __attribute__((unused)) void panic_n(const __file_info &f, const std::string &msg)
+/** Any error raised by a script or by the runtime. It can be caught with try/catch in the language,
+ *  and with a normal C++ catch by programs embedding the interpreter. */
+struct script_error : std::runtime_error
 {
-    std::cerr << "panic(" << f.file << ":" << f.func << ":" << f.line << "): " << msg << std::endl;
-    std::exit(1);
-}
+    explicit script_error(std::string const &message)
+        : std::runtime_error{message}
+    {
+        if (capture_trace)
+            capture_trace(*this);
+    }
 
-[[noreturn]]
-static __attribute__((unused)) void fatal(const std::string &msg)
+    /** `throw value`: any object can be thrown */
+    script_error(std::string const &message, std::shared_ptr<object> value_)
+        : script_error{message}
+    {
+        value = std::move(value_);
+    }
+
+    /** message + "  at file:line:col" lines */
+    std::string describe() const
+    {
+        std::string out = std::string{"error: "} + what();
+        for (auto const &line : trace)
+            out += "\n    " + line;
+        return out;
+    }
+
+    std::shared_ptr<object> value;
+    std::vector<std::string> trace;
+
+    /** set by the interpreter, so every error knows where it happened */
+    static inline void (*capture_trace)(script_error &) = nullptr;
+};
+
+struct syntax_error : script_error
 {
-    std::cerr << msg;
-    std::exit(1);
-}
+    syntax_error(std::string const &message, source_pos where, bool incomplete_ = false)
+        : script_error{message},
+          incomplete{incomplete_}
+    {
+        trace = {"at " + where.to_string()};
+    }
 
-#define panic(fmt, ...)                                                                            \
-    kpp::error::panic_n({__FILE__, __func__, __LINE__}, fmt __VA_OPT__(, ) __VA_ARGS__)
+    /** the source ended too early; the REPL uses it to ask for more lines */
+    bool incomplete;
+};
 
-#define todo() panic("TODO")
+/** `exit(code)` */
+struct exit_request
+{
+    int code;
+};
 
 template <typename... Args>
-[[noreturn]]
-void panic_n(const __file_info &f, std::format_string<Args...> fmt, Args &&...args)
+[[noreturn]] void panic(std::format_string<Args...> fmt, Args &&...args)
 {
-    panic_n(f, std::format(fmt, std::forward<Args>(args)...));
+    throw script_error{std::format(fmt, std::forward<Args>(args)...)};
 }
 
-} // namespace kpp::error
+} // namespace kpp

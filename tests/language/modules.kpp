@@ -1,0 +1,30 @@
+let a = @import("modules/a")
+assert_eq(a::name, "a")
+assert_eq(a::greet("x"), "hello x")
+assert_eq(a::b::value, 1)
+a::b::value = 2
+
+// a module only runs once
+let b = @import("modules/b")
+assert_eq(b::value, 2)
+
+// types are found everywhere
+assert_eq(from_module::new().x, 7)
+
+namespace geometry
+  let scale = 2
+  work area(w, h) { w * h * scale }
+  namespace inner { let deep = true }
+  struct box { let size = 1 }
+end
+assert_eq(geometry::area(2, 3), 12)
+assert(geometry::inner::deep)
+assert_eq(geometry::box::new().size, 1)
+namespace geometry { let more = scale + 1 }
+assert_eq(geometry::more, 3)
+
+let failed = false
+try { @import("modules/circular") } catch (e) { failed = string(e).contains("circular") }
+assert(failed)
+try { @import("nothing_here") } catch (e) { failed = string(e).contains("not found") }
+assert(failed)

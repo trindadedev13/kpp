@@ -1,155 +1,404 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
+#include <algorithm>
+#include <climits>
+#include <cstdio>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
-#include <ios>
+#include <iostream>
 #include <iterator>
-#include <print>
-#include <string>
-#include <vector>
+#include <unistd.h>
 
-#include "kpp/ast.hpp"
-#include "kpp/error.hpp"
-#include "kpp/interpreter.hpp"
+#if defined(__APPLE__)
+#    include <mach-o/dyld.h>
+#endif
+
+#include "cli/cli.hpp"
+#include "kpp.h"
 #include "kpp/lexer.hpp"
 #include "kpp/parser.hpp"
 
-#define PRAGMA(x) _Pragma(#x)
-#define _BuiltinAPI                                                                                \
-    PRAGMA(GCC warning "Built-ins is a temporary fix cause import aren't implemented, so they "    \
-                       "MUST be removed soon.")
+namespace fs = std::filesystem;
 
-static bool g_dump = false;
-
-_BuiltinAPI static const char g_builtins[] = {
-#embed "../builtin/pointer.kpp"
-    ,
-#embed "../builtin/array.kpp"
-    ,
-    0x00};
-
-_BuiltinAPI static kpp::ast::program parse_builtin_program(void)
+namespace kpp::cli
 {
-    kpp::file_data fd{
-        "__builtin",
-        g_builtins,
-    };
 
-    kpp::lexer l;
-    l.tokenize(&fd);
+static char const help_text[] = R"(Kilate++ )" KPP_VERSION R"(
 
-    kpp::parser p;
-    return p.parse(fd);
+usage: kpp <file.kpp> [args...]      run a program; `args` has the arguments
+       kpp <command> [options]
+
+commands:
+  run <file> [args...]               the same as kpp <file>
+  eval <code>                        run code from the command line (also -e)
+  repl                               interactive mode, the default without arguments
+  check <files...>                   look for syntax errors without running
+  test [files or folders...]         run tests: *_test.kpp, test_*.kpp, or the whole folder
+  fmt [--check] <files...>           fix the indentation, and remove the old `do`
+  new <name>                         create a project
+  build <file> [-o output]           make an executable with the program and its modules
+  bindgen <header.h> [--lib name] [-o file] [-I... -D...]
+                                     declarations of a C library, to use without the header
+  ast <file>                         show the syntax tree (also -d, --dump)
+  tokens <file>                      show the tokens
+  info                               version, platform and folders
+  help, version                      also -h, --help, -v, --version
+
+options before the file:
+  -I <folder>                        another folder to search modules and libraries
+
+environment:
+  KPP_PATH                           more folders for modules, separated by ':'
+  CC, CXX                            compiler used by @cinclude to read headers
+)";
+
+std::string read_source(fs::path const &path)
+{
+    if (path == "-")
+        return {std::istreambuf_iterator<char>{std::cin}, {}};
+    std::ifstream file{path, std::ios::binary};
+    if (!file || fs::is_directory(path))
+        panic("cannot open file {}", path.string());
+    return {std::istreambuf_iterator<char>{file}, {}};
 }
 
-static kpp::ast::program parse_user_program(std::filesystem::path &file_dir,
-                                            std::string const &file_content)
+void write_source(fs::path const &path, std::string const &text)
 {
-    kpp::file_data fd{file_dir, file_content};
-
-    kpp::lexer l;
-    l.tokenize(&fd);
-
-    kpp::parser p{};
-    return p.parse(fd);
+    std::ofstream file{path, std::ios::binary};
+    file << text;
+    file.close();
+    if (!file)
+        panic("can't write {}", path.string());
 }
 
-template <typename... Programs>
-static kpp::ast::program merge_programs(kpp::ast::program &first, Programs &...programs)
+std::vector<fs::path> find_sources(std::string const &path, bool recursive)
 {
-    std::vector<kpp::ast::expr_ref<kpp::ast::expr>> res;
-    auto append = [&](kpp::ast::program &prog)
+    if (!fs::is_directory(path))
     {
-        res.insert(res.end(),
-                   std::make_move_iterator(prog.body.begin()),
-                   std::make_move_iterator(prog.body.end()));
+        if (!fs::exists(path))
+            panic("{} doesn't exist", path);
+        return {path};
+    }
+    std::vector<fs::path> out;
+    auto add = [&](fs::directory_entry const &e)
+    {
+        if (e.is_regular_file() && e.path().extension() == ".kpp")
+            out.push_back(e.path());
     };
-    append(first);
-    (append(programs), ...);
-    return {std::move(res)};
+    if (recursive)
+        for (auto const &e : fs::recursive_directory_iterator{path})
+            add(e);
+    else
+        for (auto const &e : fs::directory_iterator{path})
+            add(e);
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
-static void compile(std::string const &name)
+fs::path executable_path()
 {
-    namespace fs = std::filesystem;
-    if (!fs::exists(fs::current_path() / name))
-        panic("provided file {} not exists!", name);
+#if defined(__APPLE__)
+    char buf[PATH_MAX];
+    std::uint32_t size = sizeof buf;
+    if (_NSGetExecutablePath(buf, &size) == 0)
+        return fs::canonical(buf);
+    return {};
+#else
+    std::error_code error;
+    return fs::read_symlink("/proc/self/exe", error);
+#endif
+}
 
-    auto filedir = fs::current_path() / name;
+std::string option_value(arguments const &args, std::size_t &i)
+{
+    if (i + 1 >= args.size())
+        throw usage_error{args[i] + " needs a value"};
+    return args[++i];
+}
 
-    std::ifstream ifs{filedir, std::ios::in};
-    if (!ifs.is_open())
-        panic("cannot open file {}", filedir.string());
-
-    std::string file_content, line;
-    while (std::getline(ifs, line))
-        file_content.append(line + '\n');
-
-    _BuiltinAPI auto builtin_program = parse_builtin_program();
-
-    auto user_program = parse_user_program(filedir, file_content);
-    auto program = merge_programs(builtin_program, user_program);
-
-    if (g_dump)
+static std::vector<fs::path> search_paths()
+{
+    std::vector<fs::path> out;
+    if (char const *env = std::getenv("KPP_PATH"))
     {
-        // std::println("tokens: ");
-        // for (auto &token : fd.tokens)
-        //     std::println("{}", token);
+        std::string path;
+        for (char c : std::string{env} + ":")
+            if (c != ':')
+                path += c;
+            else if (!path.empty())
+                out.emplace_back(std::exchange(path, ""));
+    }
+    /** c/stdlib and others, where `make install` leaves them */
+    if (auto exe = executable_path(); !exe.empty())
+        out.push_back(exe.parent_path().parent_path() / "share" / "kpp");
+    return out;
+}
 
-        std::println("expressions: ");
-        for (auto &expr : program.body)
-            std::println("{}", *expr);
+static file_data tokenize(std::string const &path)
+{
+    file_data fd{path, read_source(path)};
+    lexer{}.tokenize(&fd);
+    return fd;
+}
 
-        std::exit(0);
+static void need_files(arguments const &args, char const *command)
+{
+    if (args.empty())
+        throw usage_error{std::string{"kpp "} + command + " needs a file"};
+}
+
+static int command_ast(arguments const &args)
+{
+    need_files(args, "ast");
+    for (auto const &path : args)
+    {
+        auto const fd = tokenize(path);
+        auto const program = parser{}.parse(fd);
+        std::string out;
+        for (auto const &e : program.body)
+            e->print_tree(out, "", true);
+        std::fputs(out.c_str(), stdout);
+    }
+    return 0;
+}
+
+static int command_tokens(arguments const &args)
+{
+    need_files(args, "tokens");
+    for (auto const &path : args)
+        for (auto const &t : tokenize(path).tokens)
+            std::puts(std::format("{}", t).c_str());
+    return 0;
+}
+
+static int command_check(arguments const &args)
+{
+    need_files(args, "check");
+    int failed = 0;
+    for (auto const &arg : args)
+        for (auto const &path : find_sources(arg, true))
+            try
+            {
+                auto const fd = tokenize(path.string());
+                parser{}.parse(fd);
+            }
+            catch (script_error const &e)
+            {
+                std::fprintf(stderr, "%s\n", e.describe().c_str());
+                failed = 1;
+            }
+    return failed;
+}
+
+static int command_format(arguments args)
+{
+    bool const check = std::erase(args, "--check") > 0;
+    need_files(args, "fmt");
+    int changed = 0;
+    for (auto const &arg : args)
+    {
+        if (arg == "-")
+        {
+            auto const text = format_source(read_source(arg), "<stdin>");
+            std::fwrite(text.data(), 1, text.size(), stdout);
+            continue;
+        }
+        for (auto const &path : find_sources(arg, true))
+        {
+            auto const source = read_source(path);
+            auto const text = format_source(source, path.string());
+            if (text == source)
+                continue;
+            changed = 1;
+            std::puts(path.string().c_str());
+            if (!check)
+                write_source(path, text);
+        }
+    }
+    return check ? changed : 0;
+}
+
+static int command_new(arguments const &args)
+{
+    if (args.size() != 1)
+        throw usage_error{"kpp new needs a name"};
+    fs::path const dir{args[0]};
+    if (fs::exists(dir))
+        panic("{} already exists", dir.string());
+    auto const name = dir.filename().string();
+    fs::create_directories(dir / "tests");
+    write_source(dir / "main.kpp",
+                 "let greeting = @import(\"greeting\")\n\n"
+                 "println(greeting::hello(\"" + name + "\"))\n");
+    write_source(dir / "greeting.kpp",
+                 "work hello(name)\n  \"Hello, {}!\".format(name)\nend\n");
+    write_source(dir / "tests" / "greeting_test.kpp",
+                 "let greeting = @import(\"../greeting\")\n\n"
+                 "work test_hello()\n"
+                 "  assert_eq(greeting::hello(\"kpp\"), \"Hello, kpp!\")\nend\n");
+    std::printf("created %s\n\n  cd %s\n  kpp main.kpp\n  kpp test\n",
+                dir.string().c_str(),
+                dir.string().c_str());
+    return 0;
+}
+
+static int command_info()
+{
+#if defined(KPP_ABI_X86_64)
+    auto const *abi = "x86-64 System V";
+#elif defined(KPP_ABI_AARCH64)
+    auto const *abi = "AArch64";
+#else
+    auto const *abi = "none, C functions can't be called in this platform";
+#endif
+    std::printf("version     %s\nexecutable  %s\nC calls     %s\nmodules    ",
+                KPP_VERSION,
+                executable_path().c_str(),
+                abi);
+    for (auto const &p : search_paths())
+        std::printf(" %s", p.c_str());
+    std::puts("");
+    return 0;
+}
+
+static void set_args(interpreter &in, arguments const &args)
+{
+    args_t values;
+    for (auto const &a : args)
+        values.push_back(obj::string(a));
+    in.set_global("args", obj::array(std::move(values)));
+}
+
+static arguments rest(arguments const &args, std::size_t from)
+{
+    return {args.begin() + static_cast<std::ptrdiff_t>(std::min(from, args.size())), args.end()};
+}
+
+static int run_file(interpreter &in, std::string path, arguments const &args)
+{
+    if (path != "-" && !fs::exists(path) && fs::exists(path + ".kpp"))
+        path += ".kpp";
+    set_args(in, args);
+    if (path == "-")
+        in.eval(read_source(path), "<stdin>");
+    else
+        in.run_file(path);
+    return 0;
+}
+
+static int dispatch(arguments args)
+{
+    /** a program made by `kpp build` only runs itself */
+    if (auto bundle = load_bundle())
+    {
+        interpreter in;
+        in.bundled = std::move(bundle->files);
+        if (auto exe = executable_path(); !exe.empty())
+            in.search_paths.push_back(exe.parent_path());
+        set_args(in, args);
+        in.run_bundle(bundle->main);
+        return 0;
     }
 
-    kpp::interpreter i{};
-    auto ret = i.eval(std::move(program));
-    (void)ret;
+    auto paths = search_paths();
+    while (args.size() >= 2 && args[0] == "-I")
+    {
+        paths.insert(paths.begin(), args[1]);
+        args.erase(args.begin(), args.begin() + 2);
+    }
+    auto const command = args.empty() ? std::string{"repl"} : args[0];
+    auto const others = rest(args, 1);
+
+    if (command == "help" || command == "-h" || command == "--help")
+        return std::fputs(help_text, stdout), 0;
+    if (command == "version" || command == "-v" || command == "--version")
+        return std::puts("kpp " KPP_VERSION), 0;
+    if (command == "info")
+        return command_info();
+    if (command == "check")
+        return command_check(others);
+    if (command == "ast" || command == "-d" || command == "--dump" || command == "-dump")
+        return command_ast(others);
+    if (command == "tokens")
+        return command_tokens(others);
+    if (command == "fmt")
+        return command_format(others);
+    if (command == "new")
+        return command_new(others);
+    if (command == "build")
+        return command_build(others);
+    if (command == "bindgen")
+        return command_bindgen(others);
+    if (command == "test")
+        return command_test(others);
+
+    interpreter in;
+    in.search_paths = paths;
+    if (command == "repl")
+        return command_repl(in);
+    if (command == "__test-file")
+    {
+        need_files(others, "test");
+        return run_test_file(in, others[0]);
+    }
+    if (command == "eval" || command == "-e")
+    {
+        if (others.empty())
+            throw usage_error{"kpp eval needs the code"};
+        set_args(in, rest(others, 1));
+        in.eval(others[0], "<eval>");
+        return 0;
+    }
+    if (command == "run")
+    {
+        need_files(others, "run");
+        return run_file(in, others[0], rest(others, 1));
+    }
+    if (command.starts_with("-") && command != "-")
+        throw usage_error{"unknown option " + command};
+    if (!fs::exists(command) && !fs::exists(command + ".kpp") && command != "-" &&
+        command.find_first_of("./") == std::string::npos)
+        throw usage_error{"unknown command or file: " + command};
+    return run_file(in, command, others);
 }
+
+static int guarded(arguments args)
+{
+    try
+    {
+        return dispatch(std::move(args));
+    }
+    catch (exit_request const &e)
+    {
+        return e.code;
+    }
+    catch (usage_error const &e)
+    {
+        std::fflush(stdout);
+        std::fprintf(stderr, "%s\nsee kpp help\n", e.message.c_str());
+        return 2;
+    }
+    catch (script_error const &e)
+    {
+        std::fflush(stdout);
+        std::fprintf(stderr, "%s\n", e.describe().c_str());
+        return 1;
+    }
+    catch (std::exception const &e)
+    {
+        std::fflush(stdout);
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+}
+
+} // namespace kpp::cli
 
 int main(int argc, char **argv)
 {
-    if (argc <= 1)
-        panic("you must provide at least one argument");
-
-    std::vector<std::string> files;
-
-    for (auto i{1}; i < argc; i++)
-    {
-        auto value = std::string{argv[i]};
-        if (value.starts_with('-'))
-        {
-            value.erase(0, 1);
-            if (value == "d" || value == "dump")
-                g_dump = true;
-        }
-        else
-            files.push_back(argv[i]);
-    }
-    for (auto &file : files)
-    {
-        if (files.size() > 1)
-            std::println("{}:", file);
-        compile(file);
-    }
-    return 0;
+    int const code = kpp::cli::guarded({argv + 1, argv + std::max(argc, 1)});
+    std::fflush(stdout);
+    return code;
 }

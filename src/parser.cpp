@@ -1,823 +1,912 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #include "kpp/parser.hpp"
 
-#include <cstddef>
+#include <cerrno>
+#include <climits>
 #include <cstdlib>
-#include <memory>
 #include <optional>
-#include <string>
-#include <vector>
 
-#include "kpp/ast.hpp"
-#include "kpp/error.hpp"
-#include "kpp/token.hpp"
+#include "kpp/symbol.hpp"
 
 namespace kpp
 {
 
-static std::optional<ast::unary_expr::op_kind> to_unary_opkind(token::kind k)
+using tk = token::kind;
+using ast::make_expr;
+
+/** sets a member and restores it when leaving the scope */
+template <typename T>
+struct restore
 {
-    switch (k)
+    restore(T &ref_, T value)
+        : ref{ref_},
+          old{std::exchange(ref_, value)}
     {
-    case token::kind::ampersand:
-        return ast::unary_expr::op_kind::address_accessor;
-    case token::kind::bang:
-        return ast::unary_expr::op_kind::logical_not;
-    default:
     }
-    return {};
-}
-
-const token *parser::advance()
-{
-    if (m_pos >= m_fd.tokens.size())
-        return nullptr;
-
-    return &m_fd.tokens.at(m_pos++);
-}
-
-const token *parser::consume(token::kind kind)
-{
-    auto c = current();
-    if (!c)
-        return nullptr;
-
-    if (c->get_kind() != kind)
+    ~restore()
     {
-        return nullptr;
+        ref = old;
     }
-    m_pos++;
-    return c;
+    T &ref;
+    T old;
+};
+
+source_pos parser::position(token const &t) const
+{
+    return {m_filename,
+            static_cast<std::uint32_t>(t.get_line()),
+            static_cast<std::uint32_t>(t.get_column())};
 }
 
-ast::program parser::parse(const file_data &fi)
+token const &parser::advance()
 {
-    m_fd = fi;
+    auto const &t = current();
+    if (m_pos < m_fd->tokens.size())
+        m_pos++;
+    return t;
+}
+
+bool parser::accept(token::kind kind)
+{
+    if (!check(kind))
+        return false;
+    advance();
+    return true;
+}
+
+bool parser::accept_keyword(char const *word)
+{
+    if (!is_keyword(word))
+        return false;
+    advance();
+    return true;
+}
+
+static std::string describe(token const &t)
+{
+    if (t.get_kind() == tk::eof)
+        return "end of file";
+    if (t.get_kind() == tk::string_lit)
+        return "string \"" + t.get_value() + "\"";
+    return "'" + t.get_value() + "'";
+}
+
+token const &parser::expect(token::kind kind, char const *what)
+{
+    if (!check(kind))
+        error(current(), "expected {}, got {}", what, describe(current()));
+    return advance();
+}
+
+std::string parser::expect_member_name(char const *after)
+{
+    if (!check(tk::identifier) && !check(tk::keyword) && !check(tk::star))
+        error(current(), "expected a name after '{}', got {}", after, describe(current()));
+    return advance().get_value();
+}
+
+ast::program parser::parse(file_data const &fi)
+{
+    m_fd = &fi;
+    m_filename = &symbol{fi.filename}.str();
     m_pos = 0;
+    m_nesting = 0;
 
-    std::vector<ast::expr_ref<ast::expr>> nodes{};
-    while (m_pos < m_fd.tokens.size())
+    ast::program program;
+    while (!check(tk::eof))
     {
-        auto node = parse_expr();
-        if (!node)
-            break;
-        nodes.push_back(std::move(node));
+        if (record)
+            record->statements.push_back(m_pos);
+        program.body.push_back(parse_expr());
     }
-    return {std::move(nodes)};
+    return program;
 }
 
-ast::expr_ref<ast::expr> parser::parse_expr()
+parser::expr_ptr parser::parse_expr()
 {
     return parse_assignment();
 }
 
-ast::expr_ref<ast::expr> parser::parse_assignment()
+parser::expr_ptr parser::parse_assignment()
 {
-    auto left = parse_equality();
-    if (auto tok = current(); tok && tok->get_kind() == token::kind::equals)
+    auto pos = here();
+    auto left = parse_range();
+
+    std::optional<binary_op> op;
+    switch (current().get_kind())
     {
-        advance();
-        auto right = parse_assignment();
-        return ast::make_expr<ast::assignment_expr>(std::move(left), std::move(right));
+    case tk::equals:
+        break;
+    case tk::plus_equals:
+        op = binary_op::add;
+        break;
+    case tk::minus_equals:
+        op = binary_op::sub;
+        break;
+    case tk::star_equals:
+        op = binary_op::mul;
+        break;
+    case tk::slash_equals:
+        op = binary_op::div;
+        break;
+    case tk::percent_equals:
+        op = binary_op::mod;
+        break;
+    case tk::and_equals:
+        op = binary_op::bit_and;
+        break;
+    case tk::or_equals:
+        op = binary_op::bit_or;
+        break;
+    case tk::xor_equals:
+        op = binary_op::bit_xor;
+        break;
+    default:
+        return left;
     }
+
+    if (!dynamic_cast<ast::identifier_expr *>(left.get()) &&
+        !dynamic_cast<ast::member_access_expr *>(left.get()) &&
+        !dynamic_cast<ast::namespace_access_expr *>(left.get()) &&
+        !dynamic_cast<ast::index_access_expr *>(left.get()))
+        error(current(), "can't assign to this expression");
+
+    advance();
+    auto right = parse_assignment();
+    return make_expr<ast::assignment_expr>(pos, std::move(left), std::move(right), op);
+}
+
+parser::expr_ptr parser::parse_range()
+{
+    auto pos = here();
+    auto left = parse_or();
+    if (!accept(tk::dot_dot))
+        return left;
+    return make_expr<ast::range_expr>(pos, std::move(left), parse_or());
+}
+
+parser::expr_ptr parser::parse_or()
+{
+    auto pos = here();
+    auto left = parse_and();
+    while (accept(tk::or_or))
+        left = make_expr<ast::logical_expr>(pos, std::move(left), parse_and(), false);
     return left;
 }
 
-ast::expr_ref<ast::expr> parser::parse_equality()
+parser::expr_ptr parser::parse_and()
 {
-    auto left = parse_comparison();
-    while (auto tok = current())
-    {
-        using op = ast::binary_expr::op_kind;
-        op kind;
-        if (tok->get_kind() == token::kind::equals_equals)
-            kind = op::equals;
-        else if (tok->get_kind() == token::kind::bang_equals)
-            kind = op::not_equals;
-        else
-            break;
-
-        advance();
-        auto right = parse_comparison();
-        left = ast::make_expr<ast::binary_expr>(std::move(left), std::move(right), kind);
-    }
+    auto pos = here();
+    auto left = parse_binary(1);
+    while (accept(tk::and_and))
+        left = make_expr<ast::logical_expr>(pos, std::move(left), parse_binary(1), true);
     return left;
 }
 
-ast::expr_ref<ast::expr> parser::parse_comparison()
+struct binary_info
 {
-    auto left = parse_additive();
-    while (auto tok = current())
+    ast::binary_expr::op_kind op;
+    int precedence;
+};
+
+/** unlike C, bitwise operators bind tighter than comparisons: `flags & 1 == 1` just works */
+static std::optional<binary_info> to_binary(token::kind kind)
+{
+    using op = ast::binary_expr::op_kind;
+    switch (kind)
     {
-        using op = ast::binary_expr::op_kind;
-        op kind;
-        switch (tok->get_kind())
-        {
-        case token::kind::less_than:
-            kind = op::less_than;
-            break;
-        case token::kind::greater_than:
-            kind = op::greater_than;
-            break;
-        case token::kind::less_equal:
-            kind = op::less_than_or_equal;
-            break;
-        case token::kind::greater_equal:
-            kind = op::greater_than_or_equal;
-            break;
-        default:
-            return left;
-        }
-        advance();
-        auto right = parse_additive();
-        left = ast::make_expr<ast::binary_expr>(std::move(left), std::move(right), kind);
+    case tk::equals_equals:
+        return binary_info{op::equals, 1};
+    case tk::bang_equals:
+        return binary_info{op::not_equals, 1};
+    case tk::less_than:
+        return binary_info{op::less_than, 2};
+    case tk::greater_than:
+        return binary_info{op::greater_than, 2};
+    case tk::less_equal:
+        return binary_info{op::less_than_or_equal, 2};
+    case tk::greater_equal:
+        return binary_info{op::greater_than_or_equal, 2};
+    case tk::pipe:
+        return binary_info{op::bit_or, 3};
+    case tk::caret:
+        return binary_info{op::bit_xor, 4};
+    case tk::ampersand:
+        return binary_info{op::bit_and, 5};
+    case tk::shift_left:
+        return binary_info{op::shift_left, 6};
+    case tk::shift_right:
+        return binary_info{op::shift_right, 6};
+    case tk::plus:
+        return binary_info{op::add, 7};
+    case tk::minus:
+        return binary_info{op::sub, 7};
+    case tk::star:
+        return binary_info{op::mul, 8};
+    case tk::slash:
+        return binary_info{op::div, 8};
+    case tk::percent:
+        return binary_info{op::mod, 8};
+    default:
+        return {};
     }
-    return left;
 }
 
-ast::expr_ref<ast::expr> parser::parse_additive(void)
-{
-    auto left = parse_multiplicative();
-    while (auto tok = current())
-    {
-        if (!tok)
-            break;
-
-        using op = ast::binary_expr::op_kind;
-        op kind;
-        switch (tok->get_kind())
-        {
-        case token::kind::plus:
-            kind = op::add;
-            break;
-        case token::kind::minus:
-            kind = op::sub;
-            break;
-        default:
-            return left;
-        }
-
-        advance();
-        auto right = parse_multiplicative();
-        left = ast::make_expr<ast::binary_expr>(std::move(left), std::move(right), kind);
-    }
-
-    return left;
-}
-
-ast::expr_ref<ast::expr> parser::parse_multiplicative(void)
+parser::expr_ptr parser::parse_binary(int min_precedence)
 {
     auto left = parse_unary();
-    while (auto tok = current())
+    while (true)
     {
-        if (!tok)
-            break;
-
-        using op = ast::binary_expr::op_kind;
-        op kind;
-        switch (tok->get_kind())
-        {
-        case token::kind::star:
-            kind = op::mul;
-            break;
-        case token::kind::slash:
-            kind = op::div;
-            break;
-        case token::kind::percent:
-            kind = op::mod;
-            break;
-        default:
+        auto info = to_binary(current().get_kind());
+        if (!info || info->precedence < min_precedence)
             return left;
-        }
+        /** these are unary operators as well */
+        if ((check(tk::minus) || check(tk::ampersand)) && !continues_expression())
+            return left;
+
+        auto pos = here();
         advance();
-        auto right = parse_unary();
-        left = ast::make_expr<ast::binary_expr>(std::move(left), std::move(right), kind);
+        auto right = parse_binary(info->precedence + 1);
+        left = make_expr<ast::binary_expr>(pos, std::move(left), std::move(right), info->op);
     }
-    return left;
 }
 
-ast::expr_ref<ast::expr> parser::parse_unary()
+parser::expr_ptr parser::parse_unary()
 {
-    if (auto tok = current())
+    using op = ast::unary_expr::op_kind;
+    op kind;
+    switch (current().get_kind())
     {
-        if (tok->is_unary())
-        {
-            advance();
-            auto operand = parse_unary();
-            auto opk = to_unary_opkind(tok->get_kind());
-            return ast::make_expr<ast::unary_expr>(*opk, std::move(operand));
-        }
+    case tk::bang:
+        kind = op::logical_not;
+        break;
+    case tk::minus:
+        kind = op::negate;
+        break;
+    case tk::tilde:
+        kind = op::bit_not;
+        break;
+    case tk::ampersand:
+        kind = op::address_accessor;
+        break;
+    default:
+        return parse_postfix();
     }
-
-    return parse_postfix();
+    auto pos = here();
+    advance();
+    return make_expr<ast::unary_expr>(pos, kind, parse_unary());
 }
 
-ast::expr_ref<ast::expr> parser::parse_postfix()
+parser::expr_ptr parser::parse_postfix()
 {
     auto expr = parse_primary();
     while (true)
     {
-        auto tok = current();
-        if (!tok)
-            break;
-
-        switch (tok->get_kind())
+        auto pos = here();
+        switch (current().get_kind())
         {
-        case token::kind::open_paren:
+        case tk::open_paren:
         {
-            expr = parse_call(std::move(expr));
-            break;
-        }
-
-        case token::kind::open_bracket:
-        {
-            expr = parse_index_access(std::move(expr));
-            break;
-        }
-
-        case token::kind::dot:
-        {
-            auto dot = advance();
-
-            auto member = consume(token::kind::identifier);
-            if (!member)
-                error(*dot, "unexpected dot");
-
-            expr = ast::make_expr<ast::member_access_expr>(std::move(expr), member->get_value());
-            break;
-        }
-
-        case token::kind::colon:
-        {
-            auto after = current(1);
-            if (!after || after->get_kind() != token::kind::colon)
+            if (!continues_expression())
                 return expr;
-
             advance();
-            advance();
-
-            auto member = current();
-            if (!member || (member->get_kind() != token::kind::identifier &&
-                            member->get_kind() != token::kind::star))
-                error(*tok, "unexpected '::'");
-
-            advance();
-            expr = ast::make_expr<ast::namespace_access_expr>(std::move(expr), member->get_value());
+            auto args = parse_list(tk::close_paren, "argument");
+            expr = make_expr<ast::call_expr>(pos, std::move(expr), std::move(args));
             break;
         }
+        case tk::open_bracket:
+        {
+            if (!continues_expression())
+                return expr;
+            advance();
+            restore nested{m_nesting, 1};
+            auto index = parse_expr();
+            expect(tk::close_bracket, "']' after the index");
+            expr = make_expr<ast::index_access_expr>(pos, std::move(expr), std::move(index));
+            break;
+        }
+        case tk::dot:
+            advance();
+            expr = make_expr<ast::member_access_expr>(
+                pos, std::move(expr), expect_member_name("."));
+            break;
+        case tk::colon:
+            if (current(1).get_kind() != tk::colon)
+                return expr;
+            advance();
+            advance();
+            expr = make_expr<ast::namespace_access_expr>(
+                pos, std::move(expr), expect_member_name("::"));
+            break;
         default:
             return expr;
         }
     }
-    return expr;
 }
 
-ast::expr_ref<ast::expr> parser::parse_primary()
+std::vector<parser::expr_ptr> parser::parse_list(token::kind close, char const *what)
 {
-    auto token = current();
-    if (!token)
-        panic("invalid token");
-
-    // it's a block
-    if (token->is_block_start())
+    restore nested{m_nesting, 1};
+    std::vector<expr_ptr> values;
+    while (!accept(close))
     {
-        advance();
-        return parse_block();
+        values.push_back(parse_expr());
+        if (!accept(tk::comma) && !check(close))
+            error(current(),
+                  "expected ',' or '{}' after {}, got {}",
+                  close == tk::close_paren ? ")" : "]",
+                  what,
+                  describe(current()));
     }
+    return values;
+}
 
-    switch (token->get_kind())
+parser::expr_ptr parser::parse_primary()
+{
+    auto pos = here();
+    auto const &t = current();
+
+    switch (t.get_kind())
     {
-
-    case token::kind::open_paren:
+    case tk::open_brace:
+        return parse_block();
+    case tk::open_paren:
     {
         advance();
+        restore nested{m_nesting, 1};
         auto inner = parse_expr();
-        if (!consume(token::kind::close_paren))
-            error(*previous(), "expected ')' after expression.");
+        expect(tk::close_paren, "')' after expression");
         return inner;
     }
-
-    case token::kind::identifier:
+    case tk::identifier:
+        return make_expr<ast::identifier_expr>(pos, advance().get_value());
+    case tk::directive:
+        return parse_directive();
+    case tk::bool_lit:
+        return make_expr<ast::literal_expr<bool>>(pos, advance().get_value() == "true");
+    case tk::string_lit:
     {
-        auto id = advance();
-        return ast::make_expr<ast::identifier_expr>(id->get_value());
+        auto value = advance().get_value();
+        /** "a" "b" is "ab", like C */
+        while (check(tk::string_lit))
+            value += advance().get_value();
+        return make_expr<ast::literal_expr<std::string>>(pos, std::move(value));
     }
-
-    case token::kind::directive:
-    {
-        auto name = advance();
-        return parse_directive(*name);
-    }
-
-    // parse literals too
-    case token::kind::bool_lit:
-    {
-        auto value_expr = advance();
-        return ast::make_expr<ast::literal_expr<bool>>(value_expr->get_value() == "true" ? true
-                                                                                         : false);
-    }
-
-    case token::kind::number_lit:
-    {
-        auto value_expr = advance();
-        return ast::make_expr<ast::literal_expr<int>>(std::atoi(value_expr->get_value().c_str()));
-    }
-
-    case token::kind::string_lit:
-    {
-        auto value_expr = advance();
-        return ast::make_expr<ast::literal_expr<std::string>>(value_expr->get_value());
-    }
-
-    case token::kind::open_bracket:
-        return parse_array();
-
-    case token::kind::keyword:
-    {
-        auto kw = current();
-        if (kw->get_value() == "work")
-            return parse_function();
-        else if (kw->get_value() == "let")
-            return parse_var_decl();
-        else if (kw->get_value() == "return")
-            return parse_return();
-        else if (kw->get_value() == "struct")
-            return parse_struct();
-        else if (kw->get_value() == "if")
-            return parse_if();
-        else if (kw->get_value() == "while")
-            return parse_while();
-        else if (kw->get_value() == "null")
-        {
-            advance();
-            return ast::make_expr<ast::literal_expr<std::nullptr_t>>(nullptr);
-        }
-
-        error(*kw, "unexpected keyword: {}", kw->get_value());
-    }
-
-    case token::kind::eof:
-        break;
+    case tk::number_lit:
+        return parse_number();
+    case tk::open_bracket:
+        return parse_brackets();
+    case tk::keyword:
+        return parse_keyword();
     default:
-        error(*token, "unknown token: {}", *token);
+        error(t, "unexpected {}", describe(t));
     }
-    return nullptr;
 }
 
-parser::__fndecl parser::parse_function_decl(void)
+parser::expr_ptr parser::parse_number()
 {
-    consume(token::kind::keyword); // work
-    auto name = consume(token::kind::identifier);
+    auto pos = here();
+    auto const &t = advance();
+    auto text = t.get_value();
 
-    // parse params
-    std::vector<std::string> params{};
-    consume(token::kind::open_paren);
-    while (true)
+    bool const is_long = text.ends_with('L');
+    if (is_long)
+        text.pop_back();
+
+    int base = 10;
+    if (text.size() > 2 && text[0] == '0')
     {
-        auto next = current();
-        if (next && next->get_kind() == token::kind::close_paren)
-        {
-            advance();
-            break;
-        }
-
-        auto p_name = consume(token::kind::identifier);
-        if (!p_name)
-            error(*previous(), "expected identifier after {}", m_fd.tokens.at(m_pos - 1));
-
-        params.push_back(p_name->get_value());
-
-        next = current();
-        if (next)
-        {
-            if (next->get_kind() == token::kind::comma)
-                advance();
-            else if (next->get_kind() != token::kind::close_paren)
-                error(*next, "expected ',' or ')' after paramether");
-        }
+        if (text[1] == 'x' || text[1] == 'X')
+            base = 16;
+        else if (text[1] == 'b' || text[1] == 'B')
+            base = 2;
+        else if (text[1] == 'o' || text[1] == 'O')
+            base = 8;
+        if (base != 10)
+            text.erase(0, 2);
     }
 
-    // just for visual typing, internally the type doesn't really matter
-    std::string ret_type{"any"};
-    auto next = current();
-    if (next && next->get_kind() == token::kind::arrow)
+    if (base == 10 && text.find_first_of(".eE") != std::string::npos)
+        return make_expr<ast::literal_expr<double>>(pos, std::strtod(text.c_str(), nullptr));
+
+    errno = 0;
+    char *end = nullptr;
+    auto value = std::strtoull(text.c_str(), &end, base);
+    if (*end || text.empty())
+        error(t, "invalid number {}", t.get_value());
+    if (errno == ERANGE || (base == 10 && value > static_cast<unsigned long long>(LLONG_MAX)))
+        error(t, "number {} is too big", t.get_value());
+
+    if (!is_long && value <= INT_MAX)
+        return make_expr<ast::literal_expr<int>>(pos, static_cast<int>(value));
+    return make_expr<ast::literal_expr<long>>(pos, static_cast<long>(value));
+}
+
+parser::expr_ptr parser::parse_brackets()
+{
+    auto pos = here();
+    advance(); // [
+    restore nested{m_nesting, 1};
+
+    /** [:] is an empty map */
+    if (check(tk::colon) && current(1).get_kind() == tk::close_bracket)
     {
         advance();
-        next = current();
-        if (next && next->get_kind() == token::kind::identifier)
+        advance();
+        return make_expr<ast::map_expr>(pos, std::vector<std::pair<expr_ptr, expr_ptr>>{});
+    }
+    if (accept(tk::close_bracket))
+        return make_expr<ast::array_expr>(pos, ast::exprs{});
+
+    auto first = parse_expr();
+    if (!accept(tk::colon))
+    {
+        ast::exprs values;
+        values.push_back(std::move(first));
+        if (accept(tk::comma))
         {
-            auto val = advance()->get_value();
-            ret_type = val;
+            for (auto &v : parse_list(tk::close_bracket, "array value"))
+                values.push_back(std::move(v));
         }
+        else
+            expect(tk::close_bracket, "',' or ']' after array value");
+        return make_expr<ast::array_expr>(pos, std::move(values));
     }
 
-    return __fndecl{.name = name->get_value(), .v_params = params, .ret_type = ret_type};
-}
-
-ast::expr_ref<ast::function_expr> parser::parse_function()
-{
-    auto decl = parse_function_decl();
-
-    auto next = current();
-    if (!next || !next->is_block_start())
-        error(*previous(), "expected a block after function declaration");
-
-    advance();
-    auto block = parse_block();
-    if (!block)
-        error(*next, "invalid block");
-
-    return ast::make_expr<ast::function_expr>(
-        decl.name, std::vector<std::string>(decl.v_params), std::move(block));
-}
-
-ast::expr_ref<ast::call_expr> parser::parse_call(ast::expr_ref<ast::expr> callee)
-{
-    auto next = consume(token::kind::open_paren);
-    if (!next)
-        error(*previous(), "expected '('");
-
-    std::vector<ast::expr_ref<ast::expr>> args{};
+    std::vector<std::pair<expr_ptr, expr_ptr>> entries;
     while (true)
     {
-        next = current();
-        if (next && next->get_kind() == token::kind::close_paren)
+        auto value = parse_expr();
+        entries.emplace_back(std::move(first), std::move(value));
+        if (accept(tk::comma) && !check(tk::close_bracket))
         {
-            advance();
-            break;
+            first = parse_expr();
+            expect(tk::colon, "':' after map key");
+            continue;
         }
-
-        auto node = parse_expr();
-        if (!node)
-            error(*next, "invalid argument node, {}", current()->get_value());
-        args.push_back(std::move(node));
-
-        next = current();
-        if (next)
-        {
-            if (next->get_kind() == token::kind::comma)
-                advance();
-            else if (next->get_kind() != token::kind::close_paren)
-                error(*next, "expected ',' or ')' after argument");
-        }
+        expect(tk::close_bracket, "',' or ']' after map value");
+        break;
     }
+    return make_expr<ast::map_expr>(pos, std::move(entries));
+}
 
-/** disable because it conflicts with blocks after calls,
- * like:
- *  func()
- *  // *a block that doesn't make part of *func**
- *  do
- *    puts ("Hi")
- *  end
- *
- * Now, because of the code below, the block is part of the call
- * and we don't want it, a way to fix it, is keep tracking of new lines
- * but it requires a refactor that i don't want to do, as far for now.
- */
-#if 0
-    // now we need to parse a block after the call (if have)
-    next = current();
-    if (next && next->is_block_start())
+parser::expr_ptr parser::parse_keyword()
+{
+    auto pos = here();
+    auto const &t = current();
+    auto const &word = t.get_value();
+
+    if (word == "do")
+        return parse_block();
+    if (word == "work")
+        return parse_function();
+    if (word == "let")
+        return parse_var_decl();
+    if (word == "return")
+        return parse_return();
+    if (word == "struct" || word == "union")
+        return parse_struct(false);
+    if (word == "namespace")
+        return parse_namespace();
+    if (word == "if")
+        return parse_if();
+    if (word == "while")
+        return parse_while();
+    if (word == "for")
+        return parse_for();
+    if (word == "try")
+        return parse_try();
+    if (word == "super")
+        return parse_super();
+    if (word == "break" || word == "continue")
     {
-        std::println("344 {}", *next);
-        auto start = advance();
-        auto block = parse_block();
-        if (!block)
-            error(*start, "invalid node block");
-
-        // the block arg, ALWAYW are/must be the last argument
-        args.push_back(std::move(block));
+        advance();
+        return make_expr<ast::loop_control_expr>(pos, word == "break");
     }
-#endif
-
-    return ast::make_expr<ast::call_expr>(std::move(callee), std::move(args));
-}
-
-ast::expr_ref<ast::var_decl_expr> parser::parse_var_decl()
-{
-    consume(token::kind::keyword); // let
-    auto name_token = current();
-    if (!name_token || (name_token->get_kind() != token::kind::identifier &&
-                        name_token->get_kind() != token::kind::star))
-        error(*name_token, "expected \"identifier\" or \"star\" after \"let\" keyword");
-
-    // skip identifier or star
-    advance();
-
-    auto name = name_token->get_value();
-    consume(token::kind::equals);
-    auto value_expr = parse_expr();
-    auto node = ast::make_expr<ast::var_decl_expr>(name, std::move(value_expr));
-    return node;
-}
-
-ast::expr_ref<ast::directive_expr> parser::parse_directive(const token &name_token)
-{
-    auto name = name_token.get_value();
-    if (name == "extern")
+    if (word == "throw")
     {
-        if (is_keyword("struct"))
-            return parse_extern_struct_directive();
-        else
-            return parse_extern_function_directive();
+        advance();
+        return make_expr<ast::throw_expr>(pos, parse_expr());
     }
-    if (name == "import")
-        return parse_import_directive();
-    return nullptr;
-}
-
-ast::expr_ref<ast::return_expr> parser::parse_return()
-{
-    consume(token::kind::keyword); // return
-    auto value = parse_expr();
-    return ast::make_expr<ast::return_expr>(std::move(value));
+    if (word == "null")
+    {
+        advance();
+        return make_expr<ast::literal_expr<std::nullptr_t>>(pos, nullptr);
+    }
+    error(t, "unexpected keyword: {}", word);
 }
 
 ast::expr_ref<ast::block_expr> parser::parse_block()
 {
-    std::vector<ast::expr_ref<ast::expr>> body;
-    while (true)
+    auto pos = here();
+    bool const braces = advance().get_kind() == tk::open_brace;
+    return parse_statements(m_pos - 1, pos, braces, {});
+}
+
+ast::expr_ref<ast::block_expr> parser::parse_body(std::size_t header, char const *after, stop_words stop_at)
+{
+    if (current().is_block_start())
     {
-        auto next = current();
-        if (!next)
-            error(*previous(), "expected token found EOF.");
-
-        if (next->is_block_end())
-        {
-            advance();
-            break;
-        }
-
-        auto node = parse_expr();
-        if (!node)
-            error(*next, "invalid block body node");
-        body.push_back(std::move(node));
-    }
-    return ast::make_expr<ast::block_expr>(std::move(body));
-}
-
-ast::expr_ref<ast::struct_aggregate_expr> parser::parse_struct()
-{
-    consume(token::kind::keyword); // struct
-    auto name = consume(token::kind::identifier);
-    if (!name)
-        error(*previous(), "expected a identifier after struct keyword");
-
-    auto next = current();
-    if (!next)
-        error(*previous(), "expected block found EOF.");
-
-    if (!next->is_block_start())
-        error(*previous(), "expected block start, got {}", next->get_kind());
-
-    advance();
-    auto block = parse_block();
-    if (!block)
-        error(*previous(), "invalid node block");
-
-    return ast::make_expr<ast::struct_aggregate_expr>(name->get_value(), std::move(block));
-}
-
-ast::expr_ref<ast::extern_function_directive_expr> parser::parse_extern_function_directive(void)
-{
-    auto paren = consume(token::kind::open_paren);
-    if (!paren)
-        error(*previous(), "expected '(' after \"@extern\"");
-
-    std::vector<ast::expr_ref<ast::expr>> values{};
-    while (true)
-    {
-        auto next = current();
-        if (next && next->get_kind() == token::kind::close_paren)
-        {
-            advance();
-            break;
-        }
-
-        auto value = parse_expr();
-        if (!value)
-            error(*previous(), "invalid expression");
-
-        values.push_back(std::move(value));
-
-        next = current();
-        if (!next)
-            break;
-        if (next->get_kind() == token::kind::comma)
-            advance();
-        else if (next->get_kind() != token::kind::close_paren)
-            error(*next, "expected ',' or ')' after expr");
-    }
-
-    if (values.size() < 3)
-        error(*previous(),
-              "\"@extern\" expects the following values: @extern(name, ret, lib, ...args)");
-
-    auto name = std::move(values.at(0));
-    auto ret_type = std::move(values.at(1));
-    auto lib = std::move(values.at(2));
-
-    // remove name, ret and lib to keep only func params
-    if (values.size() >= 3)
-        values.erase(values.begin(), values.begin() + 3);
-
-    return ast::make_expr<ast::extern_function_directive_expr>(name, ret_type, lib, values);
-}
-
-ast::expr_ref<ast::import_directive_expr> parser::parse_import_directive(void)
-{
-    auto paren = consume(token::kind::open_paren);
-    if (!paren)
-        error(*current(), "expected '(' after \"@import\"");
-
-    auto value_expr = parse_expr();
-
-    paren = consume(token::kind::close_paren);
-    if (!paren)
-        error(*current(), "unclosed import directive");
-    return ast::make_expr<ast::import_directive_expr>(value_expr);
-}
-
-ast::expr_ref<ast::conditional_expr> parser::parse_cond(ast::conditional_expr::kind kind)
-{
-    using ck = ast::conditional_expr::kind;
-    const auto str = (kind == ck::cond_if) ? "if" : "while";
-
-    consume(token::kind::keyword);
-    if (!consume(token::kind::open_paren))
-        error(*previous(), "expected '(' after \"{}\".", str);
-
-    auto next = current();
-    if (!next || next->get_kind() == token::kind::close_paren)
-        error(*previous(), "\"{}\" without condition is not allowed.", str);
-
-    auto cond = parse_expr();
-
-    if (!consume(token::kind::close_paren))
-        error(*previous(), "expected ')' after condition.");
-
-    next = current();
-    if (!next || !next->is_block_start())
-        error(*previous(), "expected a block after \"{}\".", str);
-
-    advance();
-    auto block = parse_block();
-    if (!block)
-        error(*previous(), "invalid block.");
-
-    if (kind == ck::cond_while)
-        return ast::make_expr<ast::conditional_expr>(
-            kind, std::move(cond), std::move(block), nullptr);
-
-    ast::expr_ref<ast::expr> else_branch = nullptr;
-    if (is_keyword("else"))
-    {
+        auto pos = here();
+        bool const braces = check(tk::open_brace);
+        if (!braces && record)
+            record->optional_do.push_back(m_pos);
         advance();
+        return parse_statements(header, pos, braces, stop_at);
+    }
 
-        if (is_keyword("if"))
-            else_branch = parse_cond(ck::cond_if);
+    /** `if x then y end` in one line */
+    bool const then = check(tk::identifier) && !current().starts_statement() &&
+                      current().get_value() == "then";
+    if (then)
+        advance();
+    else if (!current().starts_statement() && !previous().is_keyword("else") &&
+             !previous().is_keyword("try") && previous().get_kind() != tk::close_paren &&
+             !current().is_block_end())
+        error(current(),
+              "expected a line break after {}, got {}",
+              after,
+              describe(current()));
+    return parse_statements(header, position(previous()), false, stop_at);
+}
+
+ast::expr_ref<ast::block_expr>
+parser::parse_statements(std::size_t header, source_pos pos, bool braces, stop_words stop_at)
+{
+    restore nested{m_nesting, 0};
+    int const declarations = m_declarations;
+    auto const open = m_pos - 1;
+    auto finish = [&](ast::exprs body)
+    {
+        if (record)
+            record->blocks.push_back({header, open, m_pos});
+        return make_expr<ast::block_expr>(pos, std::move(body), m_declarations != declarations);
+    };
+
+    ast::exprs body;
+    while (!current().is_block_end())
+    {
+        if (!braces)
+            for (auto const *word : stop_at)
+                if (is_keyword(word))
+                    return finish(std::move(body));
+        if (check(tk::eof))
+            error(current(),
+                  "expected '{}' to close the block opened at line {}",
+                  braces ? "}" : "end",
+                  pos.line);
+        if (record)
+            record->statements.push_back(m_pos);
+        body.push_back(parse_expr());
+    }
+    if (braces != check(tk::close_brace))
+        error(current(),
+              "the block opened at line {} must be closed with '{}', not '{}'",
+              pos.line,
+              braces ? "}" : "end",
+              current().get_value());
+    auto block = finish(std::move(body));
+    advance();
+    return block;
+}
+
+parser::expr_ptr parser::parse_condition()
+{
+    /** the line break matters even if the whole `if` is an argument of a call.
+     *  Without parentheses, `{` always starts the block */
+    restore nested{m_nesting, 0};
+    return parse_expr();
+}
+
+ast::type_annotation parser::parse_type()
+{
+    ast::type_annotation type;
+    if (current().is_block_start())
+    {
+        type.computed = parse_block();
+        return type;
+    }
+    if (check(tk::string_lit))
+    {
+        type.text = advance().get_value();
+        return type;
+    }
+
+    /** struct Node*, unsigned int, char[16], geo::Point */
+    if (check(tk::keyword) && (is_keyword("struct") || is_keyword("union")))
+        type.text = advance().get_value() + " ";
+    type.text += expect(tk::identifier, "a type").get_value();
+    while (true)
+    {
+        if (check(tk::identifier) && !current().starts_statement())
+            type.text += " " + advance().get_value();
+        else if (check(tk::colon) && current(1).get_kind() == tk::colon)
+        {
+            advance();
+            advance();
+            type.text += "::" + expect(tk::identifier, "a type").get_value();
+        }
+        else if (accept(tk::star))
+            type.text += "*";
+        else if (check(tk::open_bracket) && !current().starts_statement())
+        {
+            advance();
+            type.text += "[" + expect(tk::number_lit, "the array size").get_value() + "]";
+            expect(tk::close_bracket, "']'");
+        }
         else
-        {
-            next = current();
-            if (!next || !next->is_block_start())
-                error(*previous(), "expected a block or 'if' after \"else\".");
-
-            advance();
-            else_branch = parse_block();
-            if (!else_branch)
-                error(*previous(), "invalid block.");
-        }
+            return type;
     }
-
-    return ast::make_expr<ast::conditional_expr>(
-        kind, std::move(cond), std::move(block), std::move(else_branch));
 }
 
-ast::expr_ref<ast::conditional_expr> parser::parse_while(void)
+std::vector<ast::param> parser::parse_params()
 {
-    return parse_cond(ast::conditional_expr::kind::cond_while);
-}
+    expect(tk::open_paren, "'(' before the parameters");
+    restore nested{m_nesting, 1};
 
-ast::expr_ref<ast::conditional_expr> parser::parse_if(void)
-{
-    return parse_cond(ast::conditional_expr::kind::cond_if);
-}
-
-ast::expr_ref<ast::extern_struct_directive_expr> parser::parse_extern_struct_directive()
-{
-    advance();
-
-    auto name = parse_expr();
-    if (!name)
-        error(*previous(), "expected a name after \"struct\".");
-
-    if (auto t = current(); !t || !t->is_block_start())
-        error(*previous(), "expected 'do' after the struct name.");
-    advance();
-
-    std::vector<ast::extern_struct_directive_expr::field> fields;
-    while (true)
+    std::vector<ast::param> params;
+    while (!accept(tk::close_paren))
     {
-        auto t = current();
-        if (!t)
-            error(*previous(), "unterminated extern struct.");
+        if (!params.empty() && params.back().rest)
+            error(current(), "'...' must be the last parameter");
+        bool const rest = accept(tk::ellipsis);
+        ast::param p{.name = expect(tk::identifier, "a parameter name").get_value(),
+                     .type = {},
+                     .default_value = nullptr,
+                     .rest = rest};
+        if (accept(tk::colon))
+            p.type = parse_type();
+        if (accept(tk::equals))
+            p.default_value = parse_expr();
+        else if (!rest && !params.empty() && params.back().default_value)
+            error(current(), "parameter {} needs a default value too", p.name.str());
+        params.push_back(std::move(p));
 
-        if (is_keyword("end") || t->get_kind() == token::kind::close_brace)
-        {
-            advance();
-            break;
-        }
-
-        if (!is_keyword("let"))
-            error(*t, "expected 'let' in an extern struct.");
-        advance();
-
-        auto field_name = parse_expr();
-        if (!field_name)
-            error(*previous(), "expected a field name.");
-
-        if (!consume(token::kind::colon))
-            error(*previous(), "expected ':' after the field name.");
-
-        auto field_type = parse_expr();
-        if (!field_type)
-            error(*previous(), "expected a field type.");
-
-        fields.push_back({std::move(field_name), std::move(field_type)});
+        if (!accept(tk::comma) && !check(tk::close_paren))
+            error(current(), "expected ',' or ')' after parameter, got {}", describe(current()));
     }
-
-    if (fields.empty())
-        error(*previous(), "extern struct has no fields.");
-
-    return ast::make_expr<ast::extern_struct_directive_expr>(std::move(name), std::move(fields));
+    return params;
 }
 
-auto parser::parse_array(void) -> ast::expr_ref<ast::array_expr>
+parser::expr_ptr parser::parse_function()
 {
-    advance(); // [
+    auto const header = m_pos;
+    auto pos = here();
+    advance(); // work
 
-    std::vector<ast::expr_ref<ast::expr>> values;
-    while (1)
+    std::string name;
+    if (check(tk::identifier) || check(tk::keyword))
     {
-        auto next = current();
-        if (!next)
-            error(*previous(), "expected values or ']' (close bracket) after '[' (open bracket)");
-        if (next->get_kind() == token::kind::close_bracket)
-        {
-            advance(); // ]
-            break;
-        }
-
-        auto expr = parse_expr();
-        if (!expr)
-            error(*next, "failed to parse expr");
-        values.push_back(std::move(expr));
-
-        next = current();
-        if (next)
-        {
-            if (next->get_kind() == token::kind::comma)
-                advance(); // ,
-            else if (next->get_kind() != token::kind::close_bracket)
-                error(*previous(), "expected ',' (comma) or ']'(close bracket) after expr");
-        }
+        name = advance().get_value();
+        m_declarations++;
     }
-    return ast::make_expr<ast::array_expr>(std::move(values));
+
+    bool const outer_super = std::exchange(m_uses_super, false);
+    auto params = parse_params();
+    ast::type_annotation ret_type;
+    if (accept(tk::arrow))
+        ret_type = parse_type();
+    auto block = parse_body(header, "the parameters");
+
+    /** a function inside a method can use the super of the method */
+    bool const uses_super = m_uses_super;
+    m_uses_super = outer_super || uses_super;
+
+    return make_expr<ast::function_expr>(
+        pos, std::move(name), std::move(params), std::move(ret_type), std::move(block), uses_super);
 }
 
-auto parser::parse_index_access(ast::expr_ref<ast::expr> left)
-    -> ast::expr_ref<ast::index_access_expr>
+parser::expr_ptr parser::parse_var_decl()
 {
-    advance(); // [
+    auto pos = here();
+    advance(); // let
+    m_declarations++;
 
-    auto expr = parse_expr();
-    if (!expr)
-        error(*previous(), "failed to parse expr");
+    expr_ptr computed;
+    std::string name;
+    if (current().is_block_start())
+        computed = parse_block();
+    else if (check(tk::star))
+        name = advance().get_value();
+    else
+        name = expect(tk::identifier, "a variable name after \"let\"").get_value();
 
-    auto tok = current();
-    if (!tok || tok->get_kind() != token::kind::close_bracket)
-        error((tok) ? *tok : *previous(), "expected ']' (close bracket) after index");
-    advance(); // ]
+    ast::type_annotation type;
+    if (accept(tk::colon))
+        type = parse_type();
 
-    return ast::make_expr<ast::index_access_expr>(std::move(left), std::move(expr));
+    expr_ptr value;
+    if (accept(tk::equals))
+        value = parse_expr();
+    else if (!type)
+        error(current(), "variable {} needs a value or a type", name);
+
+    auto node = make_expr<ast::var_decl_expr>(pos, name, std::move(type), std::move(value));
+    node->computed_name = std::move(computed);
+    return node;
+}
+
+parser::expr_ptr parser::parse_return()
+{
+    auto pos = here();
+    advance(); // return
+    if (current().starts_statement() || current().is_block_end() || check(tk::eof))
+        return make_expr<ast::return_expr>(pos, nullptr);
+    return make_expr<ast::return_expr>(pos, parse_expr());
+}
+
+parser::expr_ptr parser::parse_struct(bool is_extern)
+{
+    auto const header = m_pos;
+    auto pos = here();
+    bool const is_union = advance().get_value() == "union";
+    m_declarations++;
+
+    std::string name;
+    expr_ptr computed;
+    if (check(tk::identifier))
+        name = advance().get_value();
+    else if (is_extern && current().is_block_start())
+        computed = parse_block();
+    else
+        error(current(), "expected a name after struct keyword, got {}", describe(current()));
+
+    expr_ptr base;
+    if (accept(tk::colon))
+        base = parse_postfix();
+
+    auto block = parse_body(header, "the name of the struct");
+    for (auto const &e : block->body)
+        if (!dynamic_cast<ast::var_decl_expr *>(e.get()) &&
+            !dynamic_cast<ast::function_expr *>(e.get()))
+            throw syntax_error{"only 'let' and 'work' are allowed inside a struct", e->pos};
+
+    return make_expr<ast::struct_expr>(pos,
+                                       std::move(name),
+                                       std::move(computed),
+                                       std::move(base),
+                                       std::move(block),
+                                       is_extern,
+                                       is_union);
+}
+
+parser::expr_ptr parser::parse_namespace()
+{
+    auto const header = m_pos;
+    auto pos = here();
+    advance();
+    m_declarations++;
+    auto name = expect(tk::identifier, "a name after namespace").get_value();
+    return make_expr<ast::namespace_expr>(pos, name, parse_body(header, "the name of the namespace"));
+}
+
+parser::expr_ptr parser::parse_if()
+{
+    auto const header = m_pos;
+    using ck = ast::conditional_expr::kind;
+    auto pos = here();
+    advance(); // if, or elsif
+
+    auto cond = parse_condition();
+    auto block = parse_body(header, "the condition", {"else", "elsif"});
+    bool const closed = previous().is_block_end();
+
+    /** if x ... elsif y ... else ... end: all of them share the same `end` */
+    expr_ptr else_branch;
+    if (is_keyword("elsif"))
+        else_branch = parse_if();
+    else if (accept_keyword("else"))
+    {
+        /** in another line, it's an `if` with an `end` of its own */
+        if (is_keyword("if") && (closed || !current().starts_statement()))
+            else_branch = parse_if();
+        else
+            else_branch = parse_body(m_pos - 1, "else");
+    }
+    return make_expr<ast::conditional_expr>(
+        pos, ck::cond_if, std::move(cond), std::move(block), std::move(else_branch));
+}
+
+parser::expr_ptr parser::parse_while()
+{
+    auto const header = m_pos;
+    auto pos = here();
+    advance(); // while
+    auto cond = parse_condition();
+    auto block = parse_body(header, "the condition");
+    return make_expr<ast::conditional_expr>(
+        pos, ast::conditional_expr::kind::cond_while, std::move(cond), std::move(block), nullptr);
+}
+
+parser::expr_ptr parser::parse_for()
+{
+    auto const header = m_pos;
+    auto pos = here();
+    advance(); // for
+    bool const paren = accept(tk::open_paren);
+    restore nested{m_nesting, paren ? 1 : 0};
+
+    symbol var = expect(tk::identifier, "a variable name after \"for\"").get_value();
+    std::optional<symbol> second;
+    if (accept(tk::comma))
+        second = expect(tk::identifier, "a second variable name").get_value();
+    if (!accept_keyword("in"))
+        error(current(), "expected 'in', got {}", describe(current()));
+
+    auto iterable = parse_expr();
+    if (paren)
+        expect(tk::close_paren, "')'");
+    auto block = parse_body(header, "the for");
+    return make_expr<ast::for_expr>(pos, var, second, std::move(iterable), std::move(block));
+}
+
+parser::expr_ptr parser::parse_try()
+{
+    auto const header = m_pos;
+    auto pos = here();
+    advance(); // try
+    auto block = parse_body(header, "try", {"catch"});
+    if (!accept_keyword("catch"))
+        error(current(), "expected 'catch', got {}", describe(current()));
+
+    auto const catch_at = m_pos - 1;
+    std::optional<symbol> var;
+    if (accept(tk::open_paren))
+    {
+        var = expect(tk::identifier, "the error variable").get_value();
+        expect(tk::close_paren, "')'");
+    }
+    else if (check(tk::identifier) && !current().starts_statement() &&
+             current().get_value() != "then")
+        var = advance().get_value(); // catch e
+    auto handler = parse_body(catch_at, "catch");
+    return make_expr<ast::try_expr>(pos, std::move(block), var, std::move(handler));
+}
+
+parser::expr_ptr parser::parse_super()
+{
+    auto pos = here();
+    advance(); // super
+    m_uses_super = true;
+    /** super(args) is super.initialize(args) */
+    if (check(tk::open_paren))
+        return make_expr<ast::super_expr>(pos, symbol{"initialize"});
+    expect(tk::dot, "'.' or '(' after super");
+    return make_expr<ast::super_expr>(pos, expect_member_name("super."));
+}
+
+parser::expr_ptr parser::parse_directive()
+{
+    auto pos = here();
+    auto name = advance().get_value();
+    m_declarations++;
+
+    if (name == "extern" && (is_keyword("struct") || is_keyword("union")))
+        return parse_struct(true);
+
+    if (!check(tk::open_paren))
+        error(current(), "expected '(' after \"@{}\"", name);
+    advance();
+    restore nested{m_nesting, 1};
+
+    std::vector<ast::directive_expr::arg> args;
+    while (!accept(tk::close_paren))
+    {
+        ast::directive_expr::arg arg;
+        if (check(tk::identifier) && current(1).get_kind() == tk::equals)
+        {
+            arg.label = advance().get_value();
+            advance();
+        }
+        arg.value = parse_expr();
+        args.push_back(std::move(arg));
+        if (!accept(tk::comma) && !check(tk::close_paren))
+            error(current(), "expected ',' or ')', got {}", describe(current()));
+    }
+    return make_expr<ast::directive_expr>(pos, std::move(name), std::move(args));
 }
 
 } // namespace kpp

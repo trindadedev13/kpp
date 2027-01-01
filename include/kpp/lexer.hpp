@@ -1,29 +1,15 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #pragma once
 
 #include <cstddef>
 #include <string>
-#include <string_view>
+#include <utility>
 #include <vector>
 
+#include "kpp/error.hpp"
 #include "kpp/token.hpp"
 
 namespace kpp
@@ -35,21 +21,12 @@ struct file_data
     std::string content;
     std::vector<token> tokens;
 
-    file_data(void)
-    {
-    }
+    file_data() = default;
 
-    file_data(std::string filename_, std::string content_, std::vector<token> tokens_)
+    file_data(std::string filename_, std::string content_, std::vector<token> tokens_ = {})
         : filename{std::move(filename_)},
           content{std::move(content_)},
           tokens{std::move(tokens_)}
-    {
-    }
-
-    file_data(std::string filename_, std::string content_)
-        : filename{std::move(filename_)},
-          content{std::move(content_)},
-          tokens{}
     {
     }
 };
@@ -61,10 +38,35 @@ struct lexer
     void tokenize(file_data *);
 
 private:
-    file_data *m_fd;
-    std::size_t m_pos;
-    std::size_t m_line;
-    std::size_t m_col;
+    bool at_end() const
+    {
+        return m_pos >= m_fd->content.size();
+    }
+    char peek(std::size_t offset = 0) const
+    {
+        auto pos = m_pos + offset;
+        return pos < m_fd->content.size() ? m_fd->content[pos] : '\0';
+    }
+    void advance(std::size_t count = 1);
+
+    void push(std::string value, token::kind kind);
+    bool skip_comment();
+    void read_string();
+    void read_escape(std::string &out);
+    void read_number();
+    void read_word();
+
+    [[noreturn]] void fail(std::string const &message, bool incomplete = false) const;
+
+    file_data *m_fd = nullptr;
+    std::size_t m_pos = 0;
+    std::size_t m_line = 1;
+    std::size_t m_col = 1;
+    /** where the token being read started */
+    std::size_t m_start_line = 1;
+    std::size_t m_start_col = 1;
+    /** saw a line break or ';' since the last token */
+    bool m_separated = true;
 };
 
 } // namespace kpp

@@ -1,0 +1,184 @@
+let c = @cinclude("clib.h", "clib")
+
+// constants
+assert_eq(c::CLIB_VERSION, 42)
+assert_eq(c::CLIB_NAME, "clib")
+assert_eq(c::CLIB_FLAG, 16)
+assert_eq(c::CLIB_PI, 3.25)
+assert_eq(c::COLOR_BLUE, 6)
+
+// global variables are read and written in the memory of C
+assert_eq(c::clib_counter, 7)
+c::clib_counter = 8
+c::clib_counter += 1
+assert_eq(c::clib_counter, 9)
+assert_eq(c::clib_label, "label")
+assert_eq(c::clib_origin.y, 2.0)
+c::clib_origin.y = 5
+assert_eq(c::clib_origin.y, 5)
+
+// structs by value
+let p = c::point_add(c::point(1, 2), c::point(3, 4))
+assert_eq(p.x, 4.0)
+assert_eq(string(p), "point { x = 4.0, y = 6.0 }")
+assert_eq(c::point_dot(&p, p), 52.0)
+c::point_scale(&p, 2)
+assert_eq(p.y, 12.0)
+assert_eq(c::sum_big(c::make_big(10)), 46)
+assert_eq(c::mix(1, 2, 3, 4, 5.5, 6.5, 7, true), 30.0)
+
+// pointers to structs work like the struct
+let k = c::packet_new("test")
+assert_eq(k.name, "test")
+assert_eq(k.kind, 3)
+assert_eq(k.version, 9)
+assert_eq(k.flags, 0xabc)
+k.flags = 1
+assert_eq(k.flags, 1)
+assert_eq(k.version, 9)
+assert_eq(k.tint, c::COLOR_BLUE)
+assert_eq(k.at.x, 1.5)
+k.at.x = 9
+assert_eq(k.at.x, 9.0)
+assert_eq(k.values[2], 20)
+k.values[2] = 21
+assert_eq(k.values[2], 21)
+assert(k.next == null)
+k.as_float = 1.0
+assert_eq(k.as_int, 0x3f800000)
+k.name = "other"
+assert_eq(k.name, "other")
+
+// callbacks in a field
+assert_eq(c::packet_send(k, 1), -1)
+k.on_send = work(self, n) { self.kind * n }
+assert_eq(c::packet_send(k, 5), 15)
+c::packet_free(k)
+
+// arrays, in and out
+assert_eq(c::sum_ints([1, 2, 3], 3), 6)
+let out = [0, 0, 0]
+c::fill(out, 3, 7)
+assert_eq(out, [7, 7, 7])
+let q = 0
+let r = 0
+c::divide(17, 5, &q, &r)
+assert_eq([q, r], [3, 2])
+let buf = pointer::alloc("int", 4)
+c::fill(buf, 4, 2)
+assert_eq(buf.to_array(4), [2, 2, 2, 2])
+buf[1] = 5
+assert_eq(c::sum_ints(buf + 1, 3), 9)
+
+// functions as callbacks
+let factor = 3
+assert_eq(c::apply(work(v, data) { v * factor }, 5, null), 15)
+let moved = c::map_point(work(pt) { c::point(pt.x + 1, pt.y + 1) }, c::point(1, 1))
+assert_eq(moved.x, 2.0)
+
+// errors cross the C code
+let caught = null
+try { c::apply(work(v, data) { throw "from callback" }, 5, null) } catch (e) { caught = e }
+assert_eq(caught, "from callback")
+
+// from other threads
+let calls = 0
+c::on_thread(work(i) { calls += 1 }, 200)
+assert_eq(calls, 400)
+
+// stored
+let twice = work(v) { v * 2 }
+c::store_callback(twice)
+assert_eq(c::run_callback(21), 42)
+
+// variadic
+assert_eq(c::sum_args(3, 1, 2, 3), 6)
+let libc = @cinclude("stdio.h")
+let text = pointer::alloc(64)
+libc::snprintf(text, 64, "%d %s %.2f %ld", 1, "two", 3.5, 4L)
+assert_eq(text.str(), "1 two 3.50 4")
+
+assert_eq(c::greet("you"), "hi you")
+c::set_errno(13)
+assert_eq(errno(), 13)
+
+let o = c::opaque_new(5)
+assert_eq(c::opaque_get(o), 5)
+c::opaque_free(o)
+
+// qsort, with a real C function pointer
+let std = @cdef("c", "
+  void qsort(void *base, size_t n, size_t size, int (*cmp)(const int *, const int *));
+  size_t strlen(const char *s);
+  void *malloc(size_t n);
+  void free(void *p);
+")
+let list = pointer::alloc("int", 5)
+for (i, v in [5, 3, 9, 1, 7]) { list[i] = v }
+std::qsort(list, 5, 4, work(a, b) { a[0] - b[0] })
+assert_eq(list.to_array(5), [1, 3, 5, 7, 9])
+assert_eq(std::strlen("abc"), 3)
+let mem = std::malloc(8).cast("long")
+mem[0] = 1L << 40
+assert_eq(mem[0], 1099511627776)
+std::free(mem)
+
+// structs of the language with C memory
+struct particle
+  let id: int
+  let at: point
+  let life: float
+  let name = "p"
+  work initialize(self, id) { self.id = id }
+  work age(self, t) { self.life += t }
+end
+let pt = particle(3)
+pt.at.x = 2.5
+pt.age(1)
+assert_eq(sizeof(particle), 32)
+assert_eq(pt.at.x, 2.5)
+assert_eq(pt.life, 1.0)
+assert_eq(&pt.at.x - &pt.at.y, -1)
+c::point_scale(&pt.at, 2)
+assert_eq(pt.at.x, 5.0)
+
+// inheritance keeps the memory of the parent first, like in C
+struct spark : particle
+  let heat: int
+  work initialize(self, id) { super(id)  self.heat = 100 }
+end
+let sp = spark(4)
+assert_eq(sizeof(spark), 40)
+assert_eq((&sp).cast("int")[0], 4)
+assert_eq((&sp).cast("particle").id, 4)
+assert_eq((&sp).cast("int")[8], 100)
+
+// struct point of C with more methods
+struct vec2 : c::point
+  work length2(self) { c::point_dot(self, self) }
+end
+let v2 = vec2()
+v2.x = 3
+v2.y = 4
+assert_eq(v2.length2(), 25.0)
+assert_eq(c::point_add(v2, v2).x, 6.0)
+
+// C reads the functions of the language with types too
+work double_it(v: int, data: "void*") -> int { v * 2 }
+let fp = callback("int (*)(int, void *)", double_it)
+assert_eq(fp(4, null), 8)
+assert_eq(c::apply(fp, 4, null), 8)
+
+@extern struct pair
+  let a: int
+  let b: "char[4]"
+end
+assert_eq(sizeof(pair), 8)
+@extern union number
+  let i: int
+  let f: float
+end
+let num = number()
+num.f = 1.0
+assert_eq(num.i, 0x3f800000)
+assert_eq(cast("uchar", 300), 44)

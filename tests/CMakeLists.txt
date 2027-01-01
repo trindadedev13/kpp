@@ -1,0 +1,65 @@
+# libraries used by the .kpp files in native/
+set(KPP_TEST_LIBS ${CMAKE_CURRENT_BINARY_DIR}/lib)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${KPP_TEST_LIBS})
+
+add_library(clib SHARED native/clib.c)
+target_link_libraries(clib PRIVATE Threads::Threads)
+add_library(cpplib SHARED native/cpplib.cpp)
+add_library(plugin SHARED native/plugin.c)
+target_include_directories(plugin PRIVATE ${PROJECT_SOURCE_DIR}/include)
+if(APPLE)
+    # the symbols of kpp.h come from the executable
+    target_link_options(plugin PRIVATE -undefined dynamic_lookup)
+endif()
+# clib has no optimization, to find errors in the arguments
+target_compile_options(clib PRIVATE -O0)
+
+set(native_tests c cpp plugin)
+
+# Objective-C needs Apple's runtime: objc_msgSend and ARC.
+# In Linux, tests/objc_gnustep.sh does the same with GNUstep
+if(APPLE)
+    enable_language(OBJC)
+    add_library(objclib SHARED native/objclib.m)
+    target_compile_options(objclib PRIVATE -fobjc-arc)
+    target_link_libraries(objclib PRIVATE "-framework Foundation")
+    list(APPEND native_tests objc)
+endif()
+
+foreach(name basics collections errors modules structs syntax)
+    add_test(NAME language/${name}
+        COMMAND kpp ${CMAKE_CURRENT_SOURCE_DIR}/language/${name}.kpp)
+endforeach()
+foreach(name ${native_tests})
+    add_test(NAME native/${name}
+        COMMAND kpp -I ${KPP_TEST_LIBS} ${CMAKE_CURRENT_SOURCE_DIR}/native/${name}.kpp)
+endforeach()
+
+add_executable(test_decls decls_test.cpp $<TARGET_OBJECTS:kpp_objects>)
+add_executable(test_embed_c embed.c $<TARGET_OBJECTS:kpp_objects>)
+add_executable(test_embed_cpp embed.cpp $<TARGET_OBJECTS:kpp_objects>)
+foreach(name decls embed_c embed_cpp)
+    target_include_directories(test_${name} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_link_libraries(test_${name} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    set_target_properties(test_${name} PROPERTIES LINKER_LANGUAGE CXX ENABLE_EXPORTS ON)
+    add_test(NAME ${name} COMMAND test_${name})
+endforeach()
+target_compile_options(test_decls PRIVATE -w)
+
+add_test(NAME cli COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cli.sh $<TARGET_FILE:kpp>)
+
+# random signatures, called in both directions
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    foreach(seed 1 2)
+        set(source ${CMAKE_CURRENT_BINARY_DIR}/abi_fuzz_${seed}.cpp)
+        add_custom_command(OUTPUT ${source}
+            COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/abi_fuzz.py 120 ${seed} > ${source}
+            DEPENDS abi_fuzz.py)
+        add_executable(test_abi_${seed} ${source} $<TARGET_OBJECTS:kpp_objects>)
+        target_include_directories(test_abi_${seed} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+        target_link_libraries(test_abi_${seed} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+        target_compile_options(test_abi_${seed} PRIVATE -w)
+        add_test(NAME abi/${seed} COMMAND test_abi_${seed})
+    endforeach()
+endif()

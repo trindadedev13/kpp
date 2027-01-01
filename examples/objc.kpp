@@ -1,0 +1,29 @@
+// needs macOS (or iOS). The memory is managed with the rules of ARC
+let NSString = @objc("NSString", "Foundation")
+let NSMutableArray = @objc("NSMutableArray")
+
+let text = NSString.stringWithUTF8String_("hello from Objective-C")
+println(text.uppercaseString(), text.length())
+
+// setObject:forKey: would be setObject_forKey_
+let list = NSMutableArray.array()
+list.addObject_("a string")
+list.addObject_(42)
+println(list)
+println("count:", list.count())
+
+// a struct can inherit from a class
+struct greeter : @objc("NSObject")
+  let name = ""
+
+  work initialize(self, name)
+    super.init()
+    self.name = name
+  end
+
+  // used by NSLog and println
+  work description(self)
+    "greeter of " + self.name
+  end
+end
+println(greeter::new("kpp").description())

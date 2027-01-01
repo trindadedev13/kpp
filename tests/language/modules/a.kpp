@@ -1,0 +1,5 @@
+let b = @import("b")
+let name = "a"
+work greet(who) { prefix() + who }
+work prefix() { "hello " }
+struct from_module { let x = 7 }
