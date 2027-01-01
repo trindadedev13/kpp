@@ -24,6 +24,11 @@ void *upcast(obj::struct_object const &self, ctype const &base)
     return self.data + *off;
 }
 
+bool has_cpp()
+{
+    return true;
+}
+
 static void *find_symbol(std::shared_ptr<library> const &lib, std::string const &symbol)
 {
     if (symbol.empty())

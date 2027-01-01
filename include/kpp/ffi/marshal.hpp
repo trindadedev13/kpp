@@ -99,6 +99,9 @@ obj::type_object *type_for(ctype_ref const &type);
 
 /** ---- C++ classes (cpp_bridge.cpp) ---- */
 
+/** false when it was built with KPP_CPP=OFF, see no_cpp.cpp */
+bool has_cpp();
+
 /** defines constructors and methods in the type */
 void bind_class(obj::type_object *type, ctype_ref const &layout, std::shared_ptr<library> lib);
 /** if `self` is a struct that inherits from a C++ class, makes its virtual methods visible to C++ */

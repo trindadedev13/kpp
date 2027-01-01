@@ -573,6 +573,11 @@ static obj::type_object *type_of_class(void *cls)
     return type;
 }
 
+bool is_built()
+{
+    return true;
+}
+
 obj::type_object *find_class(std::string const &name)
 {
     auto *cls = runtime::get().getClass(name.c_str());

@@ -36,6 +36,9 @@ struct id_object : object
     void *id;
 };
 
+/** false when it was built with KPP_OBJC=OFF, see no_objc.cpp */
+bool is_built();
+
 /** panics if the class doesn't exist */
 obj::type_object *find_class(std::string const &name);
 

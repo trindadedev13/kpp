@@ -47,6 +47,19 @@ jobs:
               -- ../../.build/kpp -I ../../.build/tests/lib $test.kpp 2>&1 | tail -80
           done
 
+  only_c:
+    name: Without C++ and Objective-C
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B .build -DCMAKE_BUILD_TYPE=Release -DKPP_CPP=OFF -DKPP_OBJC=OFF
+      - name: Build
+        run: cmake --build .build --parallel 4
+      - name: Test
+        run: ctest --test-dir .build --output-on-failure -j 4
+
   sanitizers:
     name: ASAN and UBSAN
     runs-on: ubuntu-24.04

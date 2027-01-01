@@ -48,6 +48,12 @@ make tests
 make install
 ```
 
+Without C++ and Objective-C it's smaller, and everything else keeps working:
+
+```sh
+cmake -S . -B .build -DKPP_CPP=OFF -DKPP_OBJC=OFF
+```
+
 ## Command line
 
 ```sh

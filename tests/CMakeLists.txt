@@ -14,11 +14,16 @@ endif()
 # clib has no optimization, to find errors in the arguments
 target_compile_options(clib PRIVATE -O0)
 
-set(native_tests c cpp plugin templates)
+set(native_tests c plugin)
+if(KPP_CPP)
+    list(APPEND native_tests c_inline cpp templates)
+elseif(NOT KPP_OBJC)
+    list(APPEND native_tests only_c)
+endif()
 
 # Objective-C needs Apple's runtime: objc_msgSend and ARC.
 # In Linux, tests/objc_gnustep.sh does the same with GNUstep
-if(APPLE)
+if(APPLE AND KPP_OBJC)
     enable_language(OBJC)
     add_library(objclib SHARED native/objclib.m)
     target_compile_options(objclib PRIVATE -fobjc-arc)
@@ -39,16 +44,20 @@ foreach(name ${native_tests})
         ENVIRONMENT "KPP_CACHE=${CMAKE_CURRENT_BINARY_DIR}/cache")
 endforeach()
 
-add_executable(test_decls decls_test.cpp $<TARGET_OBJECTS:kpp_objects>)
 add_executable(test_embed_c embed.c $<TARGET_OBJECTS:kpp_objects>)
 add_executable(test_embed_cpp embed.cpp $<TARGET_OBJECTS:kpp_objects>)
-foreach(name decls embed_c embed_cpp)
+set(programs embed_c embed_cpp)
+if(KPP_CPP)
+    add_executable(test_decls decls_test.cpp $<TARGET_OBJECTS:kpp_objects>)
+    target_compile_options(test_decls PRIVATE -w)
+    list(APPEND programs decls)
+endif()
+foreach(name ${programs})
     target_include_directories(test_${name} PRIVATE ${PROJECT_SOURCE_DIR}/include)
     target_link_libraries(test_${name} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     set_target_properties(test_${name} PROPERTIES LINKER_LANGUAGE CXX ENABLE_EXPORTS ON)
     add_test(NAME ${name} COMMAND test_${name})
 endforeach()
-target_compile_options(test_decls PRIVATE -w)
 
 add_test(NAME cli COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cli.sh $<TARGET_FILE:kpp>)
 
@@ -66,6 +75,9 @@ if(Python3_FOUND)
         target_compile_options(test_abi_${seed} PRIVATE -w)
         add_test(NAME abi/${seed} COMMAND test_abi_${seed})
 
+        if(NOT KPP_CPP)
+            continue()
+        endif()
         # random classes: layout, virtual bases and virtual tables
         set(source ${CMAKE_CURRENT_BINARY_DIR}/class_fuzz_${seed}.cpp)
         add_custom_command(OUTPUT ${source}

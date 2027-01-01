@@ -10,6 +10,7 @@
 #include "kpp/ffi/glue.hpp"
 #include "kpp/ffi/marshal.hpp"
 #include "kpp/ffi/objc.hpp"
+#include "kpp/ffi/toolchain.hpp"
 #include "kpp/interpreter.hpp"
 
 namespace kpp
@@ -29,6 +30,12 @@ std::vector<fs::path> interpreter::library_dirs()
     dirs.push_back(fs::current_path());
     dirs.insert(dirs.end(), search_paths.begin(), search_paths.end());
     return dirs;
+}
+
+static void need_cpp(std::string const &what)
+{
+    if (!ffi::has_cpp())
+        panic("{} needs C++, and this kpp was built without it (KPP_CPP=OFF)", what);
 }
 
 /** the arguments of a directive, by label or position. The names were already changed to text */
@@ -278,6 +285,8 @@ object_ref interpreter::directive_declarations(ast::directive_expr const &expr, 
     auto first = args.text(0);
     auto source = args.values[1] ? args.text(1) : std::exchange(first, "");
     bool const cpp = expr.name == "cppdef";
+    if (cpp)
+        need_cpp("@cppdef");
     if (cpp && source.find("#include") != std::string::npos)
         return bind_declarations(
             ffi::read_source(source, {}, library_dirs()), first, first.empty() ? expr.name : first);
@@ -398,6 +407,8 @@ ffi::declarations ffi::read_header(std::string const &header,
     bool const cpp = header.ends_with(".hpp") || header.ends_with(".hh") ||
                      header.ends_with(".hxx") || header.ends_with(".H") ||
                      fs::path{header}.extension().empty();
+    if (cpp)
+        need_cpp(header);
 
     /** first the local files, then the ones from the system */
     std::string include = "<" + header + ">";

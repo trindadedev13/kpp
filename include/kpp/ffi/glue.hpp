@@ -74,12 +74,6 @@ struct cpp_unit
     std::string precompiled;
 };
 
-/** runs the C or C++ compiler; panics if there isn't one. Returns what it has printed */
-std::string run_compiler(bool cpp, std::vector<std::string> const &args, bool errors, int &status);
-
-/** a different text for each content */
-std::string digest_of(std::string const &text);
-
 /** compiles and loads `body` after the code of the unit. Returns null, with the error, if it's
  *  invalid */
 void *compile_glue(cpp_unit &unit, std::string const &body, std::string &error);

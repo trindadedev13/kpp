@@ -17,6 +17,8 @@
 
 #include "cli/cli.hpp"
 #include "kpp.h"
+#include "kpp/ffi/marshal.hpp"
+#include "kpp/ffi/objc.hpp"
 #include "kpp/lexer.hpp"
 #include "kpp/parser.hpp"
 
@@ -266,10 +268,12 @@ static int command_info()
 #else
     auto const *abi = "none, C functions can't be called in this platform";
 #endif
-    std::printf("version     %s\nexecutable  %s\nC calls     %s\nmodules    ",
+    std::printf("version     %s\nexecutable  %s\nC calls     %s\nlibraries   C%s%s\nmodules    ",
                 KPP_VERSION,
                 executable_path().c_str(),
-                abi);
+                abi,
+                ffi::has_cpp() ? ", C++" : "",
+                objc::is_built() ? ", Objective-C" : "");
     for (auto const &p : search_paths())
         std::printf(" %s", p.c_str());
     std::puts("");
