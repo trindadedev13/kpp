@@ -50,6 +50,46 @@ public:
 
 inline int counter = 0;
 
+/** to be inherited by the language */
+template <typename T>
+class list_view
+{
+public:
+    explicit list_view(std::string title) : m_title(std::move(title)) { counter++; }
+    virtual ~list_view() { counter--; }
+    virtual int size() const = 0;
+    virtual T at(int i) const = 0;
+    virtual std::string label(T const &v, std::string const &prefix) { return prefix + "?"; }
+    virtual box<T> boxed(box<T> const &b) { return b; }
+    virtual void selected(int) noexcept {}
+    virtual char const *kind() { return "view"; }
+    int plain() const { return 1; }
+    T total() const
+    {
+        T t{};
+        for (int i = 0; i < size(); ++i)
+            t = t + at(i);
+        return t;
+    }
+    std::string draw()
+    {
+        std::string text = m_title + "(" + kind() + "):";
+        for (int i = 0; i < size(); ++i)
+            text += " " + label(at(i), "#");
+        return text;
+    }
+    std::string const &title() const { return m_title; }
+    int level = 3;
+
+private:
+    std::string m_title;
+};
+template <typename T>
+T total_of(list_view<T> const &v) { return v.total(); }
+template <typename T>
+T unwrap(list_view<T> &v, T value) { return v.boxed(box<T>(value)).get(); }
+inline void delete_view(list_view<int> *v) { delete v; }
+
 /** inline functions and classes */
 inline int twice(int v) { return v * 2; }
 static inline double half(double v) { return v / 2; }

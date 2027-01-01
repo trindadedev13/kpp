@@ -90,7 +90,14 @@ void (*find_destructor(ctype_ref const &type, std::shared_ptr<library> const &li
         return type->cls ? type->cls->destroy : nullptr;
     for (auto &m : type->cls->methods)
         if (m.type == fn_kind::destructor && !m.address)
-            m.address = find_symbol(lib, m.symbol);
+        {
+            /** without virtual bases both are the same, but in abstract classes the first one may
+             *  only have a trap */
+            if (type->cls->vbases.empty())
+                m.address = find_symbol(lib, m.base_symbol);
+            if (!m.address)
+                m.address = find_symbol(lib, m.symbol);
+        }
     for (auto const &m : type->cls->methods)
         if (m.type == fn_kind::destructor && m.address)
             return type->cls->destroy = reinterpret_cast<void (*)(void *)>(m.address);
@@ -349,6 +356,18 @@ void bind_class(obj::type_object *type, ctype_ref const &layout, std::shared_ptr
         };
         type->define_method(name, call);
     }
+
+    if (!cls->dynamic_methods.empty())
+        type->dynamic_method = [layout](symbol name, bool is_static) -> object_ref
+        {
+            auto const &text = name.str();
+            auto const &known = layout->cls->dynamic_methods;
+            auto const open = text.find('<');
+            if (open == 0 || open == std::string::npos ||
+                std::find(known.begin(), known.end(), text.substr(0, open)) == known.end())
+                return nullptr;
+            return template_method(layout, text, is_static);
+        };
 
     for (auto &[name, options] : groups)
     {

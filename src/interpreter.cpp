@@ -834,24 +834,123 @@ object_ref interpreter::resolve(symbol name)
     return nullptr;
 }
 
+/** where the component that starts in `i` finishes: box<a::b> is only one */
+static std::size_t component_end(std::string const &path, std::size_t i)
+{
+    int depth = 0;
+    for (; i < path.size(); ++i)
+    {
+        depth += path[i] == '<';
+        depth -= path[i] == '>';
+        if (depth == 0 && path.compare(i, 2, "::") == 0)
+            break;
+    }
+    return i;
+}
+
 obj::type_object *interpreter::resolve_type(std::string const &path)
 {
-    auto end = path.find("::");
-    auto found = resolve(path.substr(0, end));
-    while (found && end != std::string::npos)
+    object_ref found;
+    for (std::size_t start = 0;; start += 2)
     {
-        auto const start = end + 2;
-        end = path.find("::", start);
-        symbol const name{path.substr(start, end == std::string::npos ? end : end - start)};
-        if (auto *type = as<obj::type_object>(found))
+        auto const end = component_end(path, start);
+        auto const part = path.substr(start, end - start);
+        auto const open = part.find('<');
+        symbol const name{part.substr(0, open)};
+        if (start == 0)
+            found = resolve(name);
+        else if (auto *type = as<obj::type_object>(found))
         {
             auto *v = type->find_static(name);
             found = v ? *v : nullptr;
         }
         else
             found = found->get_property(name);
+        if (found && open != std::string::npos)
+            found = part.back() == '>'
+                        ? ffi::apply_template(
+                              found, template_args(part.substr(open + 1, part.size() - open - 2)))
+                        : nullptr;
+        if (!found)
+            return nullptr;
+        if (end == path.size())
+            return as<obj::type_object>(found);
+        start = end;
     }
-    return found ? as<obj::type_object>(found) : nullptr;
+}
+
+std::string interpreter::template_args(std::string const &text)
+{
+    std::string out;
+    auto is_name = [](char c)
+    {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == ':';
+    };
+    for (std::size_t i = 0; i < text.size();)
+    {
+        auto end = i;
+        while (end < text.size() && is_name(text[end]))
+            end++;
+        if (end == i)
+        {
+            out += text[i++];
+            continue;
+        }
+        if (end < text.size() && text[end] == '<')
+        {
+            int depth = 0;
+            do
+            {
+                depth += text[end] == '<';
+                depth -= text[end] == '>';
+            } while (++end < text.size() && depth);
+        }
+        auto part = text.substr(i, end - i);
+        if (part == "string")
+            part = "std::string";
+        else if (!std::isdigit(static_cast<unsigned char>(part[0])))
+        {
+            if (auto *type = resolve_type(part); type && type->layout)
+                part = type->layout->name;
+            else if (auto const open = part.find('<'); open != std::string::npos)
+                part = part.substr(0, open + 1) +
+                       template_args(part.substr(open + 1, part.size() - open - 2)) + ">";
+        }
+        out += part;
+        i = end;
+    }
+    return out;
+}
+
+void interpreter::visit(ast::template_expr const &expr)
+{
+    auto const args = template_args(expr.args);
+    auto const *member = dynamic_cast<ast::member_access_expr const *>(expr.left.get());
+    auto const *scoped = dynamic_cast<ast::namespace_access_expr const *>(expr.left.get());
+
+    /** the templates inside of classes: b.as<int>(), box<int>::make<char>() */
+    if (member || scoped)
+    {
+        KPP_EVAL(o, *(member ? member->obj : scoped->obj));
+        m_state.pos = &expr.pos;
+        auto const &name = member ? member->name : scoped->name;
+        auto *type = as<obj::type_object>(o);
+        if (member || (type && type->dynamic_method && !type->find_static(name)))
+        {
+            auto const full = name.str() + "<" + args + ">";
+            m_result = member ? get_member(o, full) : static_member(o, full);
+            return;
+        }
+        m_result = ffi::apply_template(static_member(o, name), args);
+    }
+    else
+    {
+        KPP_EVAL(value, *expr.left);
+        m_state.pos = &expr.pos;
+        m_result = ffi::apply_template(value, args);
+    }
+    if (!m_result)
+        panic("this isn't a template, so it can't receive <{}>", expr.args);
 }
 
 /** `let x: int[4]` starts with zeros, like a static variable in C */
@@ -1752,7 +1851,13 @@ void interpreter::visit(ast::map_expr const &expr)
 
 std::string interpreter::annotation_text(ast::type_annotation const &type)
 {
-    return type.computed ? directive_text(*type.computed) : type.text;
+    if (type.computed)
+        return directive_text(*type.computed);
+    /** std::vector<int>& */
+    if (auto const close = type.text.rfind('>'); close != std::string::npos)
+        if (auto *t = resolve_type(type.text.substr(0, close + 1)); t && t->layout)
+            return t->layout->name + type.text.substr(close + 1);
+    return type.text;
 }
 
 std::shared_ptr<ffi::signature> interpreter::annotated_signature(function const &fn)
@@ -1773,6 +1878,13 @@ std::shared_ptr<ffi::signature> interpreter::annotated_signature(function const 
     }
     return std::make_shared<ffi::signature>(ffi::make_signature(
         fn.expr->ret_type ? annotation_text(fn.expr->ret_type) : "void", params));
+}
+
+/** a class that only the C++ compiler understands */
+static bool is_dynamic_class(obj::type_object const *type)
+{
+    return type->layout && type->layout->script_type == type && type->layout->cls &&
+           type->layout->cls->dynamic;
 }
 
 object_ref interpreter::construct(obj::type_object *type)
@@ -1818,7 +1930,10 @@ object_ref interpreter::instantiate(obj::type_object *type, args_t args)
     static symbol const initialize{"initialize"}, init{"init"};
     /** extern structs are just memory, there's nothing to inherit from int */
     for (auto *t = type; t; t = t->base)
-        if (t->convert && !t->allocate)
+        /** the children of a C++ template are created by their constructors */
+        if (t != type && is_dynamic_class(t))
+            break;
+        else if (t->convert && !t->allocate)
             return t->convert(*this, type->shared_from_this(), args);
 
     bool const is_objc = objc::native_base(type) != nullptr;
@@ -1893,10 +2008,12 @@ void interpreter::visit(ast::struct_expr const &expr)
         if (!base)
             panic("{} can't inherit from {}, it isn't a struct", name, b->type()->name);
         if (base == obj::types().type || base == obj::types().null ||
-            (base->convert && !base->allocate) ||
+            (base->convert && !base->allocate && !is_dynamic_class(base)) ||
             (!base->allocate && obj::types().by_name.contains(base->name) &&
              obj::types().by_name.at(base->name) == base && base != obj::types().object))
             panic("{} can't inherit from {}", name, base->name);
+        if (is_dynamic_class(base) && !ffi::complete_type(*base->layout))
+            panic("{} can't inherit from {}, C++ doesn't know its size", name, base->name);
     }
 
     /** `struct array do ... end` adds methods to the built-in type */

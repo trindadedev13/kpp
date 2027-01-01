@@ -58,6 +58,9 @@ private:
     expr_ptr parse_function();
     std::vector<ast::param> parse_params();
     ast::type_annotation parse_type();
+    /** `<int, std::string>`. Returns null, without moving, if it's only a comparison */
+    std::optional<std::string> parse_template_args(bool is_type);
+    bool scan_template_args(std::size_t &at, std::string &out, int &extra) const;
     expr_ptr parse_var_decl();
     expr_ptr parse_return();
     expr_ptr parse_struct(bool is_extern);

@@ -8,6 +8,7 @@
  */
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <format>
 #include <map>
 
@@ -50,8 +51,8 @@ static void *hold(conversion &conv, T value)
 static std::pair<ctype const *, void *> cpp_part(obj::struct_object const &s)
 {
     auto const *t = s.layout.get();
-    while (t && !t->cls && !types().find(t->name) && !t->fields.empty() &&
-           t->fields[0].name.empty() && t->fields[0].type->is_struct())
+    while (t && !t->cls && !t->fields.empty() && t->fields[0].name.empty() &&
+           t->fields[0].type->is_struct() && !t->fields[0].type->name.empty())
         t = t->fields[0].type.get(); // the parent is always in the beginning
     return {t, s.data};
 }
@@ -187,26 +188,30 @@ static ctype_ref class_of(std::shared_ptr<cpp_unit> const &unit, glue_info const
     return t;
 }
 
-static object_ref read_number(void const *src, glue_info const &info)
+static ctype_ref number_type(glue_info const &info)
 {
-    auto const name = info.kind == glue_info::floating
-                          ? (info.size == 4   ? "float"
-                             : info.size == 8 ? "double"
-                                              : "long double")
-                          : (info.size == 1   ? "signed char"
+    if (info.kind == glue_info::boolean)
+        return builtin("bool");
+    if (info.kind == glue_info::floating)
+        return builtin(info.size == 4 ? "float" : info.size == 8 ? "double" : "long double");
+    std::string const name = info.size == 1   ? "char"
                              : info.size == 2 ? "short"
                              : info.size == 4 ? "int"
-                                              : "long");
-    auto const full = (info.kind == glue_info::unsigned_
-                           ? (info.size == 1 ? std::string{"unsigned char"} : std::string{"unsigned "} + name)
-                           : std::string{name});
+                                              : "long";
+    if (info.kind == glue_info::unsigned_)
+        return builtin("unsigned " + name);
+    return builtin(info.size == 1 ? "signed char" : name);
+}
+
+static object_ref read_number(void const *src, glue_info const &info)
+{
     if (info.kind != glue_info::boolean && info.kind != glue_info::floating && info.size == 8)
     {
         long v = 0;
         std::memcpy(&v, src, sizeof v);
         return obj::number(v);
     }
-    return from_c(src, builtin(full));
+    return from_c(src, number_type(info));
 }
 
 static object_ref read_pointer(std::shared_ptr<cpp_unit> const &unit,
@@ -240,6 +245,33 @@ static object_ref read_pointer(std::shared_ptr<cpp_unit> const &unit,
 static std::shared_ptr<cpp_unit> share(cpp_unit &unit)
 {
     return std::shared_ptr<cpp_unit>{std::shared_ptr<void>{}, &unit};
+}
+
+/** what `put` of the glue has written */
+static object_ref read_value(std::shared_ptr<cpp_unit> const &unit,
+                             void const *src,
+                             glue_info const &info,
+                             object_ref const &owner)
+{
+    auto pointer = [&]
+    {
+        void *p = nullptr;
+        std::memcpy(&p, src, sizeof p);
+        return p;
+    };
+    switch (info.kind)
+    {
+    case glue_info::nothing:
+        return obj::null();
+    case glue_info::string:
+        return obj::string(*static_cast<std::string const *>(src));
+    case glue_info::object:
+        return from_c(pointer(), class_of(unit, info), owner ? owner : obj::null());
+    case glue_info::pointer:
+        return read_pointer(unit, pointer(), info, owner);
+    default:
+        return read_number(src, info);
+    }
 }
 
 /** runs it after the errors of the compiler were checked. New objects are constructed in `target`
@@ -284,29 +316,9 @@ static object_ref run_call(interpreter &in,
     for (auto &f : conv.after)
         f();
 
-    auto pointer = [&]
-    {
-        void *p = nullptr;
-        std::memcpy(&p, ret, sizeof p);
-        return p;
-    };
-    switch (info.kind)
-    {
-    case glue_info::nothing:
-        return obj::null();
-    case glue_info::boolean:
-        return obj::boolean(*static_cast<unsigned char const *>(ret) != 0);
-    case glue_info::string:
-        return obj::string(*static_cast<std::string const *>(ret));
-    case glue_info::object:
-        if (created)
-            return created;
-        return from_c(pointer(), class_of(share(unit), info), owner ? owner : obj::null());
-    case glue_info::pointer:
-        return read_pointer(share(unit), pointer(), info, owner);
-    default:
-        return read_number(ret, info);
-    }
+    if (created)
+        return created;
+    return read_value(share(unit), ret, info, owner);
 }
 
 struct prepared_call
@@ -356,7 +368,7 @@ object_ref call_dynamic(interpreter &in,
                         args_t const &args)
 {
     prepared_call p{self_type, self_address, self, args};
-    auto const &c = find_call(unit, expr, p.types, !self_type.empty());
+    auto const &c = *find_call(unit, expr, p.types, !self_type.empty());
     if (!c.run)
         panic("C++: {}", c.error);
     return run_call(in, unit, c, p.values, p.conv, p.owner);
@@ -372,8 +384,174 @@ static object_ref try_dynamic(interpreter &in,
                               args_t const &args)
 {
     prepared_call p{self_type, self_address, self, args};
-    auto const &c = find_call(unit, expr, p.types, !self_type.empty());
+    auto const &c = *find_call(unit, expr, p.types, !self_type.empty());
     return c.run ? run_call(in, unit, c, p.values, p.conv, p.owner) : nullptr;
+}
+
+/** ---- structs of the language that inherit from these classes ---- */
+
+ctype_ref dynamic_part(ctype_ref const &type)
+{
+    auto t = type;
+    while (!t->cls && !t->is_union && !t->fields.empty() && t->fields[0].name.empty() &&
+           t->fields[0].type->is_struct())
+        t = ctype_ref{t->fields[0].type};
+    return t->cls && t->cls->dynamic ? t : nullptr;
+}
+
+/** the object for C++, after checking that its constructor was called */
+static void *constructed(obj::struct_object &s, ctype_ref const &layout)
+{
+    auto *address = upcast(s, *layout);
+    if (s.type() != layout->script_type && !s.owner)
+    {
+        auto &known = interpreter::current().by_address;
+        auto it = known.find(address);
+        if (it == known.end() || it->second.lock().get() != &s)
+            panic("this {} wasn't constructed: call super(...) in its initialize", s.type()->name);
+    }
+    return address;
+}
+
+/** the value returned by a method of the language, where `take` of the glue expects it */
+static void write_value(std::shared_ptr<cpp_unit> const &unit,
+                        void *ret,
+                        glue_info const &info,
+                        object_ref const &value)
+{
+    /** pointers have to be valid when C++ uses them, and nobody says until when that is */
+    static thread_local std::deque<std::pair<object_ref, std::shared_ptr<conversion>>> recent;
+    auto keep = std::make_shared<conversion>();
+    void *address = nullptr;
+    switch (info.kind)
+    {
+    case glue_info::nothing:
+        return;
+    case glue_info::string:
+        static_cast<std::string *>(ret)->assign(value->to_str());
+        return;
+    case glue_info::object:
+    case glue_info::pointer:
+        if (auto *s = as<obj::struct_object>(value))
+            address = upcast(*s, *class_of(unit, info));
+        else if (auto *p = as<obj::pointer_object>(value))
+            address = p->address;
+        else if (auto *text = as<obj::string_object>(value);
+                 text && info.kind == glue_info::pointer)
+            address = text->value.data();
+        else if (value->kind() != object_kind::null)
+            panic("expected a {}, got {}", type_name(info), value->type()->name);
+        std::memcpy(ret, &address, sizeof address);
+        break;
+    default:
+        to_c(ret, *number_type(info), value, *keep);
+        return;
+    }
+    recent.emplace_back(value, std::move(keep));
+    if (recent.size() > 64)
+        recent.pop_front();
+}
+
+/** every virtual method written in the language arrives here */
+static bool call_child(void *context,
+                       void *self,
+                       char const *method,
+                       int count,
+                       void **args,
+                       glue_info const *infos,
+                       void *ret)
+{
+    auto &in = *static_cast<interpreter *>(context);
+    interpreter::lock locked{in};
+    /** C++ always destroys it */
+    if (method && infos[count].kind == glue_info::string)
+        std::construct_at(static_cast<std::string *>(ret));
+
+    auto it = in.by_address.find(self);
+    auto const object = it == in.by_address.end() ? nullptr : it->second.lock();
+    if (!method)
+    {
+        /** `delete object` in C++: the destructor can't run again */
+        if (auto *s = as<obj::struct_object>(object))
+            s->destructor = nullptr;
+        return true;
+    }
+    if (in.pending_error)
+        return false;
+    try
+    {
+        auto *s = as<obj::struct_object>(object);
+        if (!s)
+            panic("C++ called {} of an object that doesn't exist anymore", method);
+        auto const unit = dynamic_part(s->layout)->cls->unit;
+        args_t values;
+        for (int i = 0; i < count; ++i)
+            values.push_back(read_value(unit, args[i], infos[i], nullptr));
+        auto const fn = s->type()->find_method(method);
+        write_value(unit, ret, infos[count], in.call_function(fn, object, std::move(values)));
+        return true;
+    }
+    catch (...)
+    {
+        in.pending_error = std::current_exception();
+        return false;
+    }
+}
+
+/** super(...) */
+static object_ref construct_child(interpreter &in,
+                                  object_ref const &self,
+                                  ctype_ref const &layout,
+                                  args_t const &args)
+{
+    auto &s = static_cast<obj::struct_object &>(*self);
+    auto *type = s.type();
+    auto child = std::static_pointer_cast<cpp_child>(type->native_data);
+    if (!child)
+    {
+        std::vector<std::string> methods;
+        for (auto const *t = type; t != layout->script_type; t = t->base)
+            for (auto const &[name, fn] : t->methods)
+                if (!static_cast<obj::function_object &>(*fn).fn.is_static && name.str() != "initialize" &&
+                    std::find(methods.begin(), methods.end(), name.str()) == methods.end())
+                    methods.push_back(name.str());
+        std::sort(methods.begin(), methods.end());
+        child = std::make_shared<cpp_child>(make_child(*layout, methods));
+        type->native_data = child;
+    }
+
+    auto *address = upcast(s, *layout);
+    prepared_call p{"void *", address, self, args};
+    void *callback = reinterpret_cast<void *>(static_cast<child_callback>(call_child));
+    void *context = &in;
+    p.types.insert(p.types.begin() + 1, {"void *", "void *"});
+    p.values.insert(p.values.begin() + 1, {&callback, &context});
+    auto list = std::string{"$0, $1"};
+    for (std::size_t i = 0; i < args.size(); ++i)
+        list += std::format(", ${}", i + 2);
+
+    auto const &c = *find_call(
+        *layout->cls->unit, "(void)::new ($S) kpp_child(" + list + ")", p.types, true, child->code);
+    if (!c.run)
+        panic("can't create a {}: {}", type->name, c.error);
+    run_call(in, *layout->cls->unit, c, p.values, p.conv, nullptr);
+
+    auto const offset = static_cast<std::size_t>(static_cast<std::byte *>(address) - s.data);
+    auto const &end = *find_call(*layout->cls->unit,
+                                "kpp_glue::finish<kpp_child>($S, $0, $1)",
+                                {"void *", "void *", "void *"},
+                                true,
+                                child->code);
+    if (!end.run)
+        panic("can't destroy a {}: {}", type->name, end.error);
+    s.destructor = [run = end.run, offset, callback, context](void *data) mutable
+    {
+        void *object = static_cast<std::byte *>(data) + offset;
+        void *values[] = {&object, &callback, &context};
+        run(values, nullptr);
+    };
+    in.by_address[address] = self;
+    return obj::null();
 }
 
 /** ---- types ---- */
@@ -394,7 +572,7 @@ static std::string expression_for(std::string const &name, std::size_t args)
         return "$S(" + argument_list(args) + ")";
     if (name == "set_at" && args == 2)
         return "(void)($S[$0] = $1)";
-    return "$S." + name + "(" + argument_list(args) + ")";
+    return (name.ends_with('>') ? "$S.template " : "$S.") + name + "(" + argument_list(args) + ")";
 }
 
 static bool is_common(symbol name)
@@ -427,7 +605,7 @@ void bind_dynamic(obj::type_object *type, ctype_ref const &layout)
         prepared_call p{"", nullptr, nullptr, args};
         auto const expr =
             "kpp_glue::make<" + layout->name + ">(" + argument_list(args.size()) + ")";
-        auto const &c = find_call(*unit, expr, p.types, false);
+        auto const &c = *find_call(*unit, expr, p.types, false);
         if (!c.run)
             panic("can't create a {}: {}", layout->name, c.error);
         /** the compiler may know it by other name */
@@ -435,6 +613,13 @@ void bind_dynamic(obj::type_object *type, ctype_ref const &layout)
             types().define(name, layout);
         return run_call(in, *unit, c, p.values, p.conv, nullptr, layout);
     };
+
+    /** the objects of this class use `convert`, so this is for the ones that inherit from it */
+    type->define_method("initialize",
+                        [layout](interpreter &in, object_ref const &self, args_t const &args)
+                        {
+                            return construct_child(in, self, layout, args);
+                        });
 
     auto const known = std::make_shared<std::map<std::pair<std::string, bool>, object_ref>>();
     type->dynamic_method = [unit, layout, known](symbol name, bool is_static) -> object_ref
@@ -479,6 +664,21 @@ void bind_dynamic(obj::type_object *type, ctype_ref const &layout)
                        if (!s)
                            panic("{} needs an instance of {}", text, layout->name);
                        auto const self_type = layout->name + " &";
+                       auto *address = constructed(*s, layout);
+                       /** super.name(): exactly this version, and not the one of the object */
+                       if (std::exchange(in.calling_super, false))
+                       {
+                           prepared_call p{self_type, address, self, args};
+                           auto const &c = *find_call(
+                               *unit,
+                               "$S.kpp_base::" + text + "(" + argument_list(args.size()) + ")",
+                               p.types,
+                               true,
+                               "namespace { using kpp_base = " + layout->name + "; }\n");
+                           if (!c.run)
+                               panic("C++: {}", c.error);
+                           return run_call(in, *unit, c, p.values, p.conv, p.owner);
+                       }
                        if (text == "to_array" && args.empty())
                            return to_array(in, self);
                        if (text == "equals")
@@ -490,7 +690,7 @@ void bind_dynamic(obj::type_object *type, ctype_ref const &layout)
                                                         *unit,
                                                         "$S == $0",
                                                         self_type,
-                                                        s->data,
+                                                        address,
                                                         self,
                                                         args))
                                    return v;
@@ -501,82 +701,98 @@ void bind_dynamic(obj::type_object *type, ctype_ref const &layout)
                        {
                            expr = "$S[$0]";
                            if (auto v =
-                                   try_dynamic(in, *unit, expr, self_type, s->data, self, args))
+                                   try_dynamic(in, *unit, expr, self_type, address, self, args))
                                return v;
                            expr = "$S.at($0)";
                        }
-                       return call_dynamic(in, *unit, expr, self_type, s->data, self, args);
+                       return call_dynamic(in, *unit, expr, self_type, address, self, args);
                    });
     };
 }
 
+static object_ref use_field(obj::struct_object &self, std::string const &expr, args_t const &args)
+{
+    auto const layout = dynamic_part(self.layout);
+    return try_dynamic(interpreter::current(),
+                       *layout->cls->unit,
+                       expr,
+                       layout->name + " &",
+                       constructed(self, layout),
+                       self.shared_from_this(),
+                       args);
+}
+
 object_ref dynamic_field(obj::struct_object &self, std::string const &name)
 {
-    if (is_common(name) || name.empty() || name[0] == '<' || !self.data)
+    if (is_common(name) || name.empty() || name[0] == '<' || name.ends_with('>') || !self.data ||
+        self.type()->methods.find(name))
         return nullptr;
-    return try_dynamic(interpreter::current(),
-                       *self.layout->cls->unit,
-                       "$S." + name,
-                       self.layout->name + " &",
-                       self.data,
-                       self.shared_from_this(),
-                       {});
+    return use_field(self, "$S." + name, {});
 }
 
 bool set_dynamic_field(obj::struct_object &self, std::string const &name, object_ref const &value)
 {
-    return try_dynamic(interpreter::current(),
-                       *self.layout->cls->unit,
-                       "(void)($S." + name + " = $0)",
-                       self.layout->name + " &",
-                       self.data,
-                       self.shared_from_this(),
-                       {value}) != nullptr;
+    return use_field(self, "(void)($S." + name + " = $0)", {value}) != nullptr;
+}
+
+object_ref template_method(ctype_ref const &layout, std::string const &name, bool is_static)
+{
+    return obj::native_function(
+        name,
+        [layout, name, is_static](interpreter &in, object_ref const &self, args_t const &args)
+        {
+            auto const call = name + "(" + argument_list(args.size()) + ")";
+            auto *s = as<obj::struct_object>(self);
+            if (is_static || !s)
+                return call_dynamic(
+                    in, *layout->cls->unit, layout->name + "::" + call, "", nullptr, nullptr, args);
+            return call_dynamic(in,
+                                *layout->cls->unit,
+                                "$S.template " + call,
+                                layout->name + " &",
+                                upcast(*s, *layout),
+                                self,
+                                args);
+        },
+        is_static);
 }
 
 /** ---- templates ---- */
 
-/** the text between < and > */
-static std::string template_arguments(interpreter &in, object_ref const &index)
+struct template_object : obj::function_object
 {
-    if (auto *list = as<obj::array_object>(index))
+    template_object(function fn_, std::shared_ptr<cpp_unit> unit_, bool is_class_)
+        : function_object{std::move(fn_)},
+          unit{std::move(unit_)},
+          is_class{is_class_}
     {
-        std::string out;
-        for (auto const &v : list->values)
-            out += (out.empty() ? "" : ", ") + template_arguments(in, v);
-        return out;
     }
-    if (auto *type = as<obj::type_object>(index))
-        return type->layout ? type->layout->name : type->name;
-    return in.to_string(index);
-}
+    std::shared_ptr<cpp_unit> unit;
+    bool is_class;
+};
 
 object_ref make_template(std::shared_ptr<cpp_unit> unit, std::string name, bool is_class)
 {
-    static auto *const type = obj::make_type("template", obj::types().function);
-
-    auto call = [unit, name](interpreter &in, object_ref const &, args_t const &args)
+    function fn;
+    fn.name = name;
+    fn.is_static = true;
+    fn.native = [unit, name](interpreter &in, object_ref const &, args_t const &args)
     {
         return call_dynamic(
             in, *unit, "::" + name + "(" + argument_list(args.size()) + ")", "", nullptr, nullptr, args);
     };
-    auto o = obj::native_function(name, std::move(call), true);
-    o->set_type(type);
-    o->define_slot("at",
-                   obj::native_function(
-                       "at",
-                       [unit, name, is_class](
-                           interpreter &in, object_ref const &, args_t const &args) -> object_ref
-                       {
-                           check_args("template", args, 1, 1);
-                           auto const full =
-                               name + "<" + template_arguments(in, args[0]) + ">";
-                           if (is_class)
-                               return type_for(dynamic_type(unit, full))->shared_from_this();
-                           return make_template(unit, full, false);
-                       },
-                       true));
-    return o;
+    return obj::make_object<template_object>(std::move(fn), std::move(unit), is_class);
+}
+
+object_ref apply_template(object_ref const &o, std::string const &args)
+{
+    auto const *t = dynamic_cast<template_object const *>(o.get());
+    if (!t)
+        return nullptr;
+    auto const name = t->fn.name + "<" + args + ">";
+    if (t->is_class)
+        return type_for(dynamic_type(t->unit, name))->shared_from_this();
+    return make_template(t->unit, name, false);
 }
 
 /** ---- for ---- */

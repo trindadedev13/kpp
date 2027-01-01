@@ -127,3 +127,15 @@ let r = &x
 r.set(99)
 assert_eq(x, 99)
 assert_eq(r.get(), 99)
+
+// `<` is only a template when it can't be a comparison
+{
+  let a = 1
+  let b = 2
+  let c = 3
+  assert(a < b && c > b)
+  assert_eq([a < b, c > b], [true, true])
+  assert((a < b) == (c > b))
+  let smaller = a < b
+  assert(smaller)
+}

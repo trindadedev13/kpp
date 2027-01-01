@@ -798,6 +798,8 @@ void run_native(interpreter &in, std::function<void()> const &fn)
         }
         in.last_errno = errno;
     }
+    /** it only passed through C++ */
+    in.check_pending_error();
     if (failed)
         panic("{}", error);
 }

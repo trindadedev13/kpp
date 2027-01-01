@@ -119,8 +119,14 @@ object_ref call_dynamic(interpreter &in,
                         void *self_address,
                         object_ref const &self,
                         args_t const &args);
-/** a function or class template; `name["int"]` chooses the types */
+/** a function or class template */
 object_ref make_template(std::shared_ptr<cpp_unit> unit, std::string name, bool is_class);
+/** `name<args>`, or null if it isn't a template */
+object_ref apply_template(object_ref const &o, std::string const &args);
+/** the class known only by the compiler, which can be the parent of this one. Or null */
+ctype_ref dynamic_part(ctype_ref const &type);
+/** templates inside of a class that we know */
+object_ref template_method(ctype_ref const &layout, std::string const &name, bool is_static);
 void bind_dynamic(obj::type_object *type, ctype_ref const &layout);
 /** "$0, $1" */
 std::string argument_list(std::size_t count);

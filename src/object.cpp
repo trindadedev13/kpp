@@ -348,7 +348,7 @@ object_ref struct_object::get_property(symbol name)
     if (layout)
         if (auto f = layout->find_field(name.str(), data))
             return ffi::read_field(data, *f, shared_from_this());
-    if (layout && layout->cls && layout->cls->dynamic)
+    if (layout && ffi::dynamic_part(layout))
         return ffi::dynamic_field(*this, name.str());
     return nullptr;
 }
@@ -367,7 +367,7 @@ bool struct_object::set_property(symbol name, object_ref value)
             keep_alive[name.str()] = ffi::write_field(data, *f, value);
             return true;
         }
-    if (layout && layout->cls && layout->cls->dynamic &&
+    if (layout && ffi::dynamic_part(layout) &&
         ffi::set_dynamic_field(*this, name.str(), value))
         return true;
     /** new fields can be added at any time, unless it's just C memory */

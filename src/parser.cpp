@@ -304,17 +304,21 @@ parser::expr_ptr parser::parse_postfix()
             advance();
             restore nested{m_nesting, 1};
             auto index = parse_expr();
-            /** a[x, y] is a[[x, y]] */
-            if (check(tk::comma))
-            {
-                ast::exprs values;
-                values.push_back(std::move(index));
-                while (accept(tk::comma))
-                    values.push_back(parse_expr());
-                index = make_expr<ast::array_expr>(pos, std::move(values));
-            }
             expect(tk::close_bracket, "']' after the index");
             expr = make_expr<ast::index_access_expr>(pos, std::move(expr), std::move(index));
+            break;
+        }
+        case tk::less_than:
+        {
+            /** only names can be templates */
+            if (!dynamic_cast<ast::identifier_expr *>(expr.get()) &&
+                !dynamic_cast<ast::member_access_expr *>(expr.get()) &&
+                !dynamic_cast<ast::namespace_access_expr *>(expr.get()))
+                return expr;
+            auto args = parse_template_args(false);
+            if (!args)
+                return expr;
+            expr = make_expr<ast::template_expr>(pos, std::move(expr), std::move(*args));
             break;
         }
         case tk::dot:
@@ -610,6 +614,123 @@ parser::expr_ptr parser::parse_condition()
     return parse_expr();
 }
 
+/** the types until the '>'. `extra` are the ones from a `>>` that also closes the outer list */
+bool parser::scan_template_args(std::size_t &at, std::string &out, int &extra) const
+{
+    auto kind = [&](std::size_t offset = 0)
+    {
+        return current(at + offset).get_kind();
+    };
+    while (true)
+    {
+        bool has_name = false;
+        for (bool done = false; !done;)
+        {
+            /** `a < b` in a line, and the rest in other ones, is a comparison */
+            if (current(at).starts_statement() && m_nesting == 0)
+                return false;
+            switch (kind())
+            {
+            case tk::identifier:
+                if (has_name && !out.ends_with("::"))
+                    out += " "; // unsigned int
+                out += current(at++).get_value();
+                has_name = true;
+                break;
+            case tk::colon:
+                if (!has_name || kind(1) != tk::colon || kind(2) != tk::identifier)
+                    return false;
+                out += "::";
+                at += 2;
+                break;
+            case tk::number_lit:
+            case tk::bool_lit:
+                if (has_name)
+                    return false;
+                out += current(at++).get_value();
+                has_name = true;
+                done = true;
+                break;
+            case tk::minus:
+                if (has_name || kind(1) != tk::number_lit)
+                    return false;
+                out += "-";
+                at++;
+                break;
+            case tk::star:
+            case tk::ampersand:
+                if (!has_name)
+                    return false;
+                out += kind() == tk::star ? "*" : "&";
+                at++;
+                break;
+            case tk::less_than:
+                if (!has_name)
+                    return false;
+                out += "<";
+                at++;
+                if (!scan_template_args(at, out, extra))
+                    return false;
+                out += ">";
+                done = extra > 0;
+                break;
+            default:
+                done = true;
+            }
+        }
+        if (!has_name)
+            return false;
+        if (extra > 0)
+        {
+            extra--;
+            return true;
+        }
+        if (kind() == tk::comma)
+        {
+            out += ", ";
+            at++;
+            continue;
+        }
+        if (kind() == tk::shift_right)
+            extra = 1;
+        else if (kind() != tk::greater_than)
+            return false;
+        at++;
+        return true;
+    }
+}
+
+std::optional<std::string> parser::parse_template_args(bool is_type)
+{
+    std::size_t at = 1;
+    std::string out;
+    int extra = 0;
+    if (!scan_template_args(at, out, extra) || extra)
+        return {};
+    /** `a < b > (c)` isn't useful as a comparison, but `a < b > c` keeps being one */
+    if (!is_type)
+    {
+        auto const &next = current(at);
+        switch (next.get_kind())
+        {
+        case tk::open_paren:
+        case tk::close_paren:
+        case tk::close_bracket:
+        case tk::close_brace:
+        case tk::colon:
+        case tk::comma:
+        case tk::dot:
+        case tk::eof:
+            break;
+        default:
+            if (!next.starts_statement())
+                return {};
+        }
+    }
+    m_pos += at;
+    return out;
+}
+
 ast::type_annotation parser::parse_type()
 {
     ast::type_annotation type;
@@ -638,8 +759,17 @@ ast::type_annotation parser::parse_type()
             advance();
             type.text += "::" + expect(tk::identifier, "a type").get_value();
         }
+        else if (check(tk::less_than))
+        {
+            auto args = parse_template_args(true);
+            if (!args)
+                error(current(), "expected the types of the template after '<'");
+            type.text += "<" + *args + ">";
+        }
         else if (accept(tk::star))
             type.text += "*";
+        else if (type.text.ends_with('>') && accept(tk::ampersand))
+            type.text += "&";
         else if (check(tk::open_bracket) && !current().starts_statement())
         {
             advance();

@@ -332,18 +332,35 @@ so the next runs are fast and only need the compiler again when something change
 let lib = @cinclude("shapes.hpp")
 
 lib::biggest(3, 9)                      // the types come from the arguments
-lib::biggest["double"](1, 2.5)          // or are chosen: biggest<double>(1, 2.5)
-let box = lib::box["int"]::new(5)       // box<int>
-let pair = lib::pair["int", "std::string"](1, "one")
+lib::biggest<double>(1, 2.5)            // or are chosen
+let box = lib::box<int>(5)
+let pair = lib::pair<int, std::string>(1, "one")
 
 let std = @cinclude("vector").std
-let v = std::vector["int"]([3, 1, 2])
+let v = std::vector<int>([3, 1, 2])
 v.push_back(10)
 v[0] = 7
 for x in v
   println(x)
 end
 println(v.size(), v.to_array())
+```
+
+Structs can inherit from any class, including templates, abstract ones, and the ones with virtual
+inheritance. C++ calls the virtual methods written in the language:
+
+```kpp
+struct stack : std::vector<int>
+  work top(self)
+    self[self.size() - 1]
+  end
+end
+
+struct numbers : lib::list_view<int>
+  work size(self) 3 end
+  work at(self, i) i * 10 end
+end
+println(numbers().total())              // a method of C++, which uses size() and at()
 ```
 
 C++ can be written in the same file:
@@ -359,8 +376,9 @@ code::sort_by(v, work(a: int, b: int) -> bool { a > b })
 
 - The first call of each function, with each combination of types, takes some tenths of a second.
 - Functions given to templates need the types of their parameters, as above.
-- Structs can inherit from any class of a header (also with virtual inheritance), but not from
-  templates.
+- Each header has its own view of C++: to use `std::vector<lib::token>`, take `std` from the header
+  that has `token` (`lib::std::vector<lib::token>`).
+- An overloaded virtual method of a template can't be written in the language.
 - Where programs can't run compiled code that they've created, like iOS, only what's in the libraries
   can be used. It's the same for programs made by `kpp build` in a computer without a compiler.
 

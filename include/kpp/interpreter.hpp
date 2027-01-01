@@ -198,6 +198,8 @@ private:
     object_ref resolve(symbol name);
     /** the struct that an annotation like `time::tm` refers to, or null */
     obj::type_object *resolve_type(std::string const &path);
+    /** the types given to a template, with the names that C++ knows */
+    std::string template_args(std::string const &text);
     object_ref make_reference(ast::expr const &target);
     bool dispatch_call(object_ref const &o, symbol name, args_t &args, object_ref &result);
 
@@ -242,6 +244,7 @@ private:
     void visit(ast::array_expr const &) override;
     void visit(ast::map_expr const &) override;
     void visit(ast::index_access_expr const &) override;
+    void visit(ast::template_expr const &) override;
     void visit(ast::directive_expr const &) override;
 };
 

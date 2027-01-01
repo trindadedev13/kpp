@@ -735,8 +735,13 @@ private:
 
         while (options.cpp)
         {
-            if (is("<") && (path[0].name == "std" || is_template_name(full)))
+            std::size_t outer = 0;
+            if (is("<") && (path[0].name == "std" || is_template_name(full, outer)))
             {
+                /** the whole name: box<int>, inside of `tpl`, is tpl::box<int> */
+                full = join(outer, full);
+                for (std::size_t i = 0; i < outer; ++i)
+                    path.insert(path.begin() + static_cast<std::ptrdiff_t>(i), {m_scope[i], {}});
                 m_pos++;
                 full += "<";
                 has_args = true;
@@ -791,13 +796,17 @@ private:
     }
 
     std::unordered_set<std::string> m_templates;
-    bool is_template_name(std::string const &name) const
+    /** `outer` receives how many of the current namespaces are missing in the name */
+    bool is_template_name(std::string const &name, std::size_t &outer) const
     {
         if (any_template)
             return true;
         for (auto n = m_scope.size() + 1; n-- > 0;)
             if (m_templates.contains(join(n, name)))
+            {
+                outer = n;
                 return true;
+            }
         return false;
     }
 

@@ -84,12 +84,32 @@ std::string digest_of(std::string const &text);
  *  invalid */
 void *compile_glue(cpp_unit &unit, std::string const &body, std::string &error);
 
-/** the call of `expr`, where S is the object, and A0, A1... the arguments. `types` are C++ types,
+/** the call of `expr`, where $S is the object, and $0, $1... the arguments. `types` are C++ types,
  *  starting with the one of S if `has_self` */
-cpp_unit::call const &find_call(cpp_unit &unit,
+cpp_unit::call const *find_call(cpp_unit &unit,
                                 std::string const &expr,
                                 std::vector<std::string> const &types,
-                                bool has_self);
+                                bool has_self,
+                                std::string const &before = "");
+
+/** a class that sends its virtual methods to the language */
+struct cpp_child
+{
+    /** the methods that C++ will call */
+    std::vector<std::string> overrides;
+    /** its definition, where it's called kpp_child */
+    std::string code;
+};
+/** `methods` are the ones written in the language; not all of them have to exist in C++ */
+cpp_child make_child(ctype const &type, std::vector<std::string> const &methods);
+/** what the generated methods call. The results are the same of cpp_unit::call */
+using child_callback = bool (*)(void *context,
+                                void *self,
+                                char const *method, // null when it was destroyed
+                                int count,
+                                void **args,
+                                glue_info const *infos, // the last one is the result
+                                void *ret);
 
 /** for functions with known parameters; null if it can't be compiled */
 glue_fn function_glue(cpp_unit &unit, int index, std::string &error);

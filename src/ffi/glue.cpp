@@ -158,6 +158,7 @@ static char const *const preamble = R"KPP(
 #include <iterator>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -265,8 +266,15 @@ T make(list<E> &&l) { return T(l.data, l.data + l.count); }
 template <class T>
 constexpr char const *name() { return __PRETTY_FUNCTION__; }
 
+/** clang puts a trap in this destructor of abstract classes: only the one of the real object works */
 template <class T>
-void destroy(void *p) { static_cast<T *>(p)->T::~T(); }
+void destroy(void *p)
+{
+    if constexpr (!std::is_abstract_v<T>)
+        static_cast<T *>(p)->T::~T();
+    else if constexpr (std::has_virtual_destructor_v<T>)
+        static_cast<T *>(p)->~T();
+}
 
 template <class T, class = void>
 struct class_info
@@ -380,6 +388,113 @@ struct call
     {
         put<result>(ret, [&]() -> decltype(auto) { return run(a, std::index_sequence_for<T...>{}); });
     }
+};
+
+/** ---- virtual methods written in the language ---- */
+
+using callback = bool (*)(void *, void *, char const *, int, void **, info const *, void *);
+[[maybe_unused]] callback child_callback;
+[[maybe_unused]] void *child_context;
+
+template <class C>
+struct child_base : C
+{
+    template <class... A>
+    explicit child_base(void *f, void *context, A &&...a) : C(std::forward<A>(a)...)
+    {
+        child_callback = reinterpret_cast<callback>(f);
+        child_context = context;
+    }
+    child_base(child_base const &) = delete;
+    ~child_base() { child_callback(child_context, this, nullptr, 0, nullptr, nullptr, nullptr); }
+    /** the memory belongs to the language */
+    static void operator delete(void *) {}
+};
+
+/** may be in other library than the constructor, with its own variables */
+template <class C>
+void finish(void *p, void *f, void *context)
+{
+    child_callback = reinterpret_cast<callback>(f);
+    child_context = context;
+    static_cast<C *>(p)->~C();
+}
+
+template <class T>
+void destroy_text(void *p)
+{
+    using S = std::string;
+    if constexpr (is_text<std::remove_cv_t<std::remove_reference_t<T>>>)
+        static_cast<S *>(p)->~S();
+}
+
+/** `mem` has what `describe<R>` says, and classes are always addresses */
+template <class R>
+R take(void *mem)
+{
+    using T = std::remove_cv_t<std::remove_reference_t<R>>;
+    if constexpr (std::is_void_v<R>)
+        return;
+    else if constexpr (is_text<T>)
+    {
+        std::string value = std::move(*static_cast<std::string *>(mem));
+        destroy_text<T>(mem);
+        if constexpr (std::is_same_v<R, std::string>)
+            return value;
+        else
+        {
+            static thread_local std::string keep;
+            static thread_local T result;
+            keep = std::move(value);
+            result = keep;
+            return static_cast<R>(result);
+        }
+    }
+    else if constexpr (std::is_class_v<T> || std::is_union_v<T>)
+    {
+        T *p = *static_cast<T **>(mem);
+        if (!p)
+            throw std::runtime_error("a method returned null, but C++ needs an object");
+        if constexpr (std::is_reference_v<R> || std::is_copy_constructible_v<T>)
+            return static_cast<R>(*p);
+        else
+            return std::move(*p);
+    }
+    else if constexpr (std::is_reference_v<R>)
+    {
+        static thread_local T keep;
+        keep = *static_cast<T *>(mem);
+        return static_cast<R>(keep);
+    }
+    else
+        return *static_cast<T *>(mem);
+}
+
+template <class R, class... A>
+R send(void const *self, char const *name, A &...a)
+{
+    constexpr int count = sizeof...(A);
+    constexpr std::size_t size = sizeof(std::string) < 32 ? 32 : sizeof(std::string);
+    alignas(std::max_align_t) unsigned char mem[count + 1][size] = {};
+    void *args[count + 1];
+    for (int i = 0; i <= count; ++i)
+        args[i] = mem[i];
+    int next = 0;
+    (put<A &>(args[next++], [&]() -> A & { return a; }), ...);
+    info const infos[] = {describe<A &>()..., describe<R>()};
+    bool const ok = child_callback(
+        child_context, const_cast<void *>(self), name, count, args, infos, args[count]);
+    next = 0;
+    (destroy_text<A>(args[next++]), ...);
+    if (!ok)
+        throw std::runtime_error("error in a method of the language");
+    return take<R>(args[count]);
+}
+
+/** if C has something called like a member of `Other`, in any way, the name is ambiguous */
+template <class C, class Other>
+struct both : C, Other
+{
 };
 
 } // namespace kpp_glue
@@ -544,16 +659,17 @@ void *compile_glue(cpp_unit &unit, std::string const &body, std::string &error)
 
 /** ---- calls chosen by the compiler ---- */
 
-cpp_unit::call const &find_call(cpp_unit &unit,
+cpp_unit::call const *find_call(cpp_unit &unit,
                                 std::string const &expr,
                                 std::vector<std::string> const &types,
-                                bool has_self)
+                                bool has_self,
+                                std::string const &before)
 {
-    std::string key = expr;
+    std::string key = before + expr;
     for (auto const &t : types)
         key += "|" + t;
     if (auto it = unit.calls.find(key); it != unit.calls.end())
-        return it->second;
+        return &it->second;
 
     std::string names, params, list;
     for (std::size_t i = 0; i < types.size(); ++i)
@@ -592,7 +708,7 @@ cpp_unit::call const &find_call(cpp_unit &unit,
         i = end;
     }
 
-    auto const body = std::format(
+    auto const body = before + std::format(
         "namespace {{ struct kpp_expr {{\n"
         "{0}auto operator()({1}) const -> decltype(({2})) {{ return {2}; }}\n"
         "{0}static decltype(auto) real({1}) {{ return {2}; }}\n"
@@ -612,7 +728,7 @@ cpp_unit::call const &find_call(cpp_unit &unit,
         reinterpret_cast<void (*)(glue_info *)>(dlsym(handle, "kpp_describe"))(&c.info);
         c.run = reinterpret_cast<glue_fn>(dlsym(handle, "kpp_call"));
     }
-    return unit.calls[key] = std::move(c);
+    return &(unit.calls[key] = std::move(c));
 }
 
 /** ---- functions with known parameters ---- */
@@ -829,6 +945,122 @@ glue_fn default_constructor_glue(ctype &type, std::string &error)
     return symbol_of(
         compile_glue(*type.cls->unit, helper_class(type) + export_default(type), error),
         "kpp_default");
+}
+
+/** ---- structs of the language that inherit from a class ---- */
+
+/** a layer with one more method. Its type comes from the compiler */
+static std::string child_layer(ctype const &type,
+                               std::string const &name,
+                               std::string const &parent,
+                               std::size_t index)
+{
+    std::string text = std::format("struct kpp_probe{0} : {1} {{ using type = decltype(&kpp_probe{0}::{2}); }};\n"
+                                   "template <class> struct kpp_layer{0};\n",
+                                   index,
+                                   type.name,
+                                   name);
+    for (auto const *qualifier : {"", " const"})
+        text += std::format(
+            "template <class C, class R, class... A, bool N>\n"
+            "struct kpp_layer{0}<R (C::*)(A...){1} noexcept(N)> : {2} {{\n"
+            "using {2}::{2};\n"
+            "R {3}(A... a){1} noexcept(N) override {{ return kpp_glue::send<R, A...>("
+            "static_cast<{4} const *>(this), \"{3}\", a...); }} }};\n",
+            index,
+            qualifier,
+            parent,
+            name,
+            type.name);
+    return text + std::format("using kpp_type{0} = kpp_layer{0}<kpp_probe{0}::type>;\n", index);
+}
+
+static std::string child_code(ctype const &type, std::vector<std::string> const &overrides)
+{
+    std::string text =
+        std::format("namespace {{ using kpp_root = kpp_glue::child_base<{}>;\n", type.name);
+    std::string last = "kpp_root";
+    for (std::size_t i = 0; i < overrides.size(); ++i)
+    {
+        text += child_layer(type, overrides[i], last, i);
+        last = std::format("kpp_type{}", i);
+    }
+    return text + std::format("struct kpp_child : {0} {{\n"
+                              "template <class... A> explicit kpp_child(A &&...a) : "
+                              "{0}(std::forward<A>(a)...) {{}} }};\n"
+                              "static_assert(sizeof(kpp_child) == sizeof({1})); }}\n",
+                              last,
+                              type.name);
+}
+
+cpp_child make_child(ctype const &type, std::vector<std::string> const &methods)
+{
+    auto &unit = *type.cls->unit;
+    cpp_child child;
+    child.code = child_code(type, {});
+    std::vector<std::string> names;
+    for (auto const &m : methods)
+        if (std::all_of(m.begin(),
+                        m.end(),
+                        [](char c)
+                        {
+                            return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+                        }))
+            names.push_back(m);
+    if (names.empty())
+        return child;
+
+    /** first, which ones exist in C++ */
+    std::string body, calls;
+    for (std::size_t i = 0; i < names.size(); ++i)
+    {
+        body += std::format("namespace {{ struct kpp_name{0} {{ int {1}; }};\n"
+                            "template <class T, class = void> constexpr bool kpp_has{0} = true;\n"
+                            "template <class T> constexpr bool kpp_has{0}<T, "
+                            "std::void_t<decltype(&T::{1})>> = false; }}\n",
+                            i,
+                            names[i]);
+        calls += std::format("found[{0}] = std::is_polymorphic_v<{1}> && "
+                             "kpp_has{0}<kpp_glue::both<{1}, kpp_name{0}>>;\n",
+                             i,
+                             type.name);
+    }
+    body += "KPP_EXPORT void kpp_find(bool *found) {\n" + calls + "}\n";
+    std::string error;
+    auto *handle = compile_glue(unit, body, error);
+    if (!handle)
+        panic("can't inherit from {}:\n      {}", type.name, error);
+    auto const found = std::make_unique<bool[]>(names.size());
+    reinterpret_cast<void (*)(bool *)>(dlsym(handle, "kpp_find"))(found.get());
+    std::vector<std::string> wanted;
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (found[i])
+            wanted.push_back(names[i]);
+    if (wanted.empty())
+        return child;
+
+    /** defined, but not used: abstract classes are still valid here */
+    auto compile = [&](std::vector<std::string> const &list)
+    {
+        return compile_glue(unit,
+                            child_code(type, list) +
+                                "KPP_EXPORT std::size_t kpp_size() { return sizeof(kpp_child); }\n",
+                            error) != nullptr;
+    };
+    if (compile(wanted))
+        child.overrides = wanted;
+    else
+        for (auto const &name : wanted)
+            if (compile({name}))
+                child.overrides.push_back(name);
+            else if (error.find("overrid") == std::string::npos)
+                /** it isn't the compiler saying that the method isn't virtual */
+                panic("the method {} of {} can't be written here. Is it overloaded?\n      {}",
+                      name,
+                      type.name,
+                      error);
+    child.code = child_code(type, child.overrides);
+    return child;
 }
 
 /** ---- types ---- */

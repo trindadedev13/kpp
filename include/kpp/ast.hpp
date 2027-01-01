@@ -48,6 +48,7 @@ struct range_expr;
 struct array_expr;
 struct map_expr;
 struct index_access_expr;
+struct template_expr;
 struct directive_expr;
 
 struct expr_visitor
@@ -86,6 +87,7 @@ struct expr_visitor
     virtual void visit(array_expr const &) = 0;
     virtual void visit(map_expr const &) = 0;
     virtual void visit(index_access_expr const &) = 0;
+    virtual void visit(template_expr const &) = 0;
     virtual void visit(directive_expr const &) = 0;
 };
 
@@ -800,6 +802,29 @@ struct map_expr : node<map_expr>
         return "map";
     }
     std::vector<expr const *> children() const;
+};
+
+/** The C++ types given to a template, `box<int>` */
+struct template_expr : node<template_expr>
+{
+    expr_ref<expr> left;
+    std::string args; // without < and >
+
+    template_expr(expr_ref<expr> left_, std::string args_)
+        : left{std::move(left_)},
+          args{std::move(args_)}
+    {
+    }
+
+    std::string label() const
+    {
+        return "template <" + args + ">";
+    }
+
+    std::vector<expr const *> children() const
+    {
+        return {left.get()};
+    }
 };
 
 /** Represents an index access, `a[0]` */
