@@ -1,0 +1,289 @@
+let lib = @cinclude("templates.hpp")
+let t = lib::tpl
+
+// inline functions
+assert_eq(t::twice(4), 8)
+assert_eq(t::half(5), 2.5)
+assert_eq(t::answer(), 42)
+assert_eq(t::shout("hi"), "hi!")
+assert_eq(t::deduced(1), 1.5)
+assert_eq(t::version(), 2)
+let message = ""
+work failure(f)
+  try
+    f()
+    "nothing"
+  catch e
+    string(e)
+  end
+end
+message = failure(work() t::fails() end)
+assert_eq(message, "inline error")
+message = failure(work() t::not_defined(1) end)
+assert(message.contains("no symbol"), message)
+
+// function templates: the types come from the arguments, or are chosen
+assert_eq(t::biggest(3, 9), 9)
+assert_eq(t::biggest("a", "b"), "b")
+assert_eq(t::biggest<double>(1, 2.5), 2.5)
+assert_eq(t::convert<double, int>(3.9), 3)
+assert_eq(t::constant<5>(), 5)
+message = failure(work() t::biggest(1, "a") end)
+assert(message.starts_with("C++: "), message)
+
+// class templates
+let ints = t::box<int>
+let b = ints::new(5)
+assert_eq(b.get(), 5)
+b.set(6)
+assert_eq(b.value, 6)
+b.value = 7
+b.value += 1
+assert_eq(b.get(), 8)
+assert_eq(b.add(0.5), 8.5)
+assert_eq((b + ints(2)).get(), 10)
+assert(b == ints(8))
+assert(b != ints(9))
+assert_eq(ints::alive(), 7)
+assert_eq(t::box(2.5).get(), 2.5)
+assert_eq(t::box<std::string>("text").get(), "text")
+assert(b.is_a(ints))
+message = failure(work() b.nothing() end)
+assert(message.contains("nothing"), message)
+
+// inline classes: constructors, destructors, copies
+let token = t::token("x")
+assert_eq(t::counter, 1)
+assert_eq(token.text(), "x")
+assert_eq(token.kind(), 1)
+assert_eq(token.next().text(), "x+")
+assert_eq(token.size(), 1)
+assert_eq(token.scaled(2.5), 2.5)
+assert_eq(t::length(token), 1)
+assert_eq(t::counter, 1)
+token = null
+assert_eq(t::counter, 0)
+
+// default values
+let o = t::options()
+assert_eq(o.width, 80)
+assert_eq(o.title, "none")
+assert_eq(o.total(), 6)
+o.sizes.push_back(4)
+assert_eq(o.total(), 10)
+
+// an abstract class, written in the language
+struct dog : t::animal
+  work initialize(self, name)
+    super(name)
+  end
+  work sound(self)
+    "woof"
+  end
+end
+let rex = dog("rex")
+assert_eq(rex.speak(), "rex: woof")
+assert_eq(t::ask(rex), "rex: woof 4")
+
+// virtual inheritance
+let d = t::disk()
+assert_eq(t::counter, 1)
+assert_eq(d.number, 10)
+assert_eq(d.reads, 1)
+assert_eq(d.writes, 2)
+assert_eq(d.speed, 1.5)
+assert_eq(d.write(5), 15)
+assert_eq(d.number, 15)
+d.number = 20
+assert_eq(d.read(), 21)
+assert_eq(d.id(), 120)
+assert_eq(t::id_of(d), 120)
+assert_eq(t::read_from(d), 21)
+// an object of a class that isn't the one of the pointer
+let r = t::make_reader()
+assert_eq(r.number, 10)
+assert_eq(r.id(), 110)
+assert_eq(t::id_of(r), 110)
+
+struct robot : t::disk
+  work id(self)
+    super.id() + 1000
+  end
+  work read(self)
+    self.number * 2
+  end
+end
+let bot = robot()
+assert_eq(t::id_of(bot), 1110)
+assert_eq(t::read_from(bot), 20)
+assert_eq(bot.write(1), 11)
+assert_eq(t::read_from(bot), 22)
+bot = null
+d = null
+assert_eq(t::counter, 1) // the one from make_reader
+
+// the standard library
+let std = @cinclude("vector").std
+let v = std::vector<int>([3, 1, 2])
+v.push_back(10)
+assert_eq(v.size(), 4)
+assert_eq(v[0], 3)
+v[0] = 7
+assert_eq(v.to_array(), [7, 1, 2, 10])
+let total = 0
+for x in v
+  total += x
+end
+assert_eq(total, 20)
+for i, x in v
+  assert_eq(v[i], x)
+end
+assert_eq(t::sum(v), 20)
+assert_eq(t::sum(t::numbers()), 6)
+assert_eq(t::make_token().get().text(), "unique")
+assert_eq(t::counter, 1)
+
+let code = @cppdef("
+  #include <algorithm>
+  #include <map>
+  #include <string>
+  template <class C, class F>
+  void sort_by(C &c, F f) { std::sort(c.begin(), c.end(), f); }
+")
+code::sort_by(v, work(a: int, b: int) -> bool { a > b })
+assert_eq(v.to_array(), [10, 7, 2, 1])
+
+let ages = code::std::map<std::string, int>()
+ages["ana"] = 20
+ages["bob"] = 30
+assert_eq(ages["ana"], 20)
+let names = []
+for name, age in ages
+  names.push(name + string(age))
+end
+assert_eq(names, ["ana20", "bob30"])
+
+// names of the language inside of < >, and nested templates
+let nested = std::vector<std::vector<int>>()
+nested.push_back(v)
+assert_eq(nested[0].size(), 4)
+let boxes = lib::std::vector<ints>()
+boxes.push_back(ints(4))
+assert_eq(boxes[0].get(), 4)
+assert_eq(b.as<double>(), 8.0)
+assert_eq(t::token("y", 3).scaled<double>(1.5), 4.5)
+let typed: std::vector<int>
+typed.push_back(1)
+assert_eq(typed.size(), 1)
+work count(values: std::vector<int>) -> int
+  values.size()
+end
+assert_eq(count(v), 4)
+
+// comparisons are still comparisons
+let one = 1
+let two = 2
+assert_eq(one < two, true)
+assert([one < two, two > one] == [true, true])
+assert(one < two && two > (one))
+
+// inheriting from a template
+struct numbers_view : t::list_view<int>
+  let items = []
+  let last = -1
+
+  work initialize(self, items)
+    super("numbers")
+    self.items = items
+  end
+  work size(self)
+    self.items.size()
+  end
+  work at(self, i)
+    self.items[i]
+  end
+  work label(self, value, prefix)
+    prefix + string(value)
+  end
+  work selected(self, i)
+    self.last = i
+  end
+  work kind(self)
+    "my " + super.kind()
+  end
+  work boxed(self, box)
+    ints(box.get() * 2)
+  end
+  work plain(self)
+    2
+  end
+  work extra(self)
+    self.total() + self.level
+  end
+end
+let view = numbers_view([1, 2, 3])
+assert_eq(t::counter, 2)
+assert_eq(view.total(), 6)
+assert_eq(t::total_of(view), 6)
+assert_eq(view.draw(), "numbers(my view): #1 #2 #3")
+assert_eq(t::unwrap(view, 5), 10)
+assert_eq(view.title(), "numbers")
+assert_eq(view.plain(), 2)
+assert_eq(view.extra(), 9)
+view.level = 10
+assert_eq(view.extra(), 16)
+view.selected(1)
+assert_eq(view.last, 1)
+assert(view.is_a(t::list_view<int>))
+
+// another level, and a field in C memory
+struct small_view : numbers_view
+  let scale: int = 3
+  work at(self, i)
+    super.at(i) * self.scale
+  end
+end
+let small = small_view([1, 2])
+assert_eq(t::total_of(small), 9)
+assert_eq(small.scale, 3)
+
+// errors go through C++
+struct broken : t::list_view<int>
+  work size(self)
+    1
+  end
+  work at(self, i)
+    assert(false, "broken at")
+  end
+end
+assert(failure(work() broken("x").total() end).contains("broken at"))
+struct missing : t::list_view<int>
+end
+assert(failure(work() missing("x") end).contains("abstract"))
+struct forgotten : numbers_view
+  work initialize(self)
+  end
+end
+assert(failure(work() forgotten().total() end).contains("super"))
+
+// C++ can destroy it
+t::delete_view(&small)
+small = null
+view = null
+assert_eq(t::counter, 1)
+
+// a container with more methods
+struct stack : std::vector<int>
+  work push(self, v)
+    self.push_back(v)
+    self
+  end
+  work top(self)
+    self[self.size() - 1]
+  end
+end
+let s = stack([1, 2])
+s.push(5).push(6)
+assert_eq(s.top(), 6)
+assert_eq(t::sum(s), 14)
+assert_eq(s.to_array(), [1, 2, 5, 6])

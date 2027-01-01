@@ -1,7 +1,7 @@
 # Kilate++
 
 **Kilate++** is a small interpreted programming language, the evolution of [Kilate](https://github.com/trindadedev13/kilate).
-It has a simple syntax, blocks that end with `end` like in Ruby, inheritance, and direct access to C libraries.
+It has a simple syntax, blocks that end with `end` like in Ruby, inheritance, and direct access to C, C++ and Objective-C libraries.
 
 Source files use the `.kpp` extension.
 
@@ -33,6 +33,8 @@ println(dog::new("Rex").speak())
 - Functions with default and variable arguments, closures, `for`, `try` / `catch`
 - Arrays, maps, strings, modules and namespaces
 - C: functions, structs, unions, callbacks, variadic functions, global variables, headers
+- C++: classes, overloads, virtual methods (also overridden by your structs), `std::string`, exceptions
+- Objective-C: `objc_msgSend`, ARC, blocks, subclasses and delegates
 - C and C++ APIs to embed the language in other programs
 - No dependencies: the FFI is its own, there's no libffi
 
@@ -44,6 +46,12 @@ You need CMake and a C++23 compiler (GCC 13 or Clang 18, or newer).
 make            # build in .build
 make tests
 make install
+```
+
+Without C++ and Objective-C it's smaller, and everything else keeps working:
+
+```sh
+cmake -S . -B .build -DKPP_CPP=OFF -DKPP_OBJC=OFF
 ```
 
 ## Syntax
@@ -170,7 +178,7 @@ end
 point3::new(1, 2, 3).is_a(point) // true
 ```
 
-Structs can also inherit from `array`, `map`, `error` and C structs.
+Structs can also inherit from `array`, `map`, `error`, C structs, C++ classes and Objective-C classes.
 `struct array ... end` adds methods to the built-in type.
 
 ### Errors
@@ -211,6 +219,9 @@ let c = @cinclude("stdio.h")           // the symbols are in the program itself
 let ray = @cinclude("raylib.h", "raylib")
 c::printf("%d\n", 42)
 ```
+
+Functions that only exist in the header (`static inline`) work too, with a C++ compiler. See
+[below](#templates-inline-functions-and-the-standard-library).
 
 Or write the declarations, which doesn't need a compiler:
 
@@ -280,6 +291,115 @@ each(list, work(item) println(item) end) // functions become function pointers
   for the real memory.
 - Callbacks can come from other threads.
 
+## C++
+
+```kpp
+let lib = @cinclude("shapes.hpp", "shapes") // or @cppdef("shapes", "...")
+let c = lib::geo::circle(2.0)
+println(c.area())
+
+struct square : lib::geo::shape
+  let side = 0
+
+  work initialize(self, side)
+    super("square")       // the constructor of C++
+    self.side = side
+  end
+
+  work area(self)         // C++ calls this one, if it's virtual
+    self.side * self.side
+  end
+end
+```
+
+### Templates, inline functions and the standard library
+
+They don't exist in the library, so `kpp` compiles what you use, the first time that you use it, with
+your C++ compiler (`c++`, or `$CXX`). The result stays in a cache (`~/.cache/kpp`, or `$KPP_CACHE`),
+so the next runs are fast and only need the compiler again when something changes.
+
+```kpp
+let lib = @cinclude("shapes.hpp")
+
+lib::biggest(3, 9)                      // the types come from the arguments
+lib::biggest<double>(1, 2.5)            // or are chosen
+let box = lib::box<int>(5)
+let pair = lib::pair<int, std::string>(1, "one")
+
+let std = @cinclude("vector").std
+let v = std::vector<int>([3, 1, 2])
+v.push_back(10)
+v[0] = 7
+for x in v
+  println(x)
+end
+println(v.size(), v.to_array())
+```
+
+Structs can inherit from any class, including templates, abstract ones, and the ones with virtual
+inheritance. C++ calls the virtual methods written in the language:
+
+```kpp
+struct stack : std::vector<int>
+  work top(self)
+    self[self.size() - 1]
+  end
+end
+
+struct numbers : lib::list_view<int>
+  work size(self) 3 end
+  work at(self, i) i * 10 end
+end
+println(numbers().total())              // a method of C++, which uses size() and at()
+```
+
+C++ can be written in the same file:
+
+```kpp
+let code = @cppdef("
+  #include <algorithm>
+  template <class C, class F>
+  void sort_by(C &c, F f) { std::sort(c.begin(), c.end(), f); }
+")
+code::sort_by(v, work(a: int, b: int) -> bool { a > b })
+```
+
+- The first call of each function, with each combination of types, takes some tenths of a second.
+- Functions given to templates need the types of their parameters, as above.
+- Each header has its own view of C++: to use `std::vector<lib::token>`, take `std` from the header
+  that has `token` (`lib::std::vector<lib::token>`).
+- An overloaded virtual method of a template can't be written in the language.
+- Where programs can't run compiled code that they've created, like iOS, only what's in the libraries
+  can be used.
+
+The library must be compiled for the Itanium ABI (GCC and Clang), and the compiler in `$CXX` must use
+the same C++ library as `kpp`.
+
+## Objective-C
+
+It uses Apple's runtime: messages go through `objc_msgSend`, and the references follow the rules of ARC.
+
+```kpp
+let NSMutableArray = @objc("NSMutableArray", "Foundation")
+let list = NSMutableArray.array()
+list.insertObject_atIndex_("text", 0)  // insertObject:atIndex:
+
+struct delegate : @objc("NSObject")
+  work windowShouldClose_(self, window) -> bool
+    true
+  end
+end
+```
+
+- Strings, numbers, arrays and maps become Foundation objects when a method expects an object.
+- `objc_block("int (int)", fn)` makes a block.
+- `objc_weak(object).get()` is a `__weak` reference, `autoreleasepool(fn)` is `@autoreleasepool`.
+- Before using methods with structs, declare them so the fields have names:
+  `@cdef("struct CGPoint { double x, y; };")`.
+- Methods with variable arguments work when the last part of the name has "format" or "objects", like
+  `stringWithFormat:` and `arrayWithObjects:`. The final `nil` is added automatically. The runtime
+  doesn't know which ones are variadic, so it's decided by the name.
+
 ## Embedding
 
 From C, with `kpp.h`:
@@ -337,7 +457,7 @@ Functions call each other without using the stack of C, so recursion can go up t
 | `src/compiler.cpp` | tree to bytecode |
 | `src/vm.cpp` | runs the bytecode |
 | `src/interpreter.cpp`, `src/object.cpp` | members, operators, structs, modules |
-| `src/ffi` | C |
+| `src/ffi` | C, C++ and Objective-C |
 
 ## Platforms
 

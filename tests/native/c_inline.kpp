@@ -1,0 +1,8 @@
+// functions that only exist in the header, compiled by the C++ compiler
+let c = @cinclude("clib.h", "clib")
+
+assert_eq(c::clib_square(7), 49)
+let far = c::point(9, 9)
+assert_eq(c::clib_is_far(&far), true)
+far.x = 1
+assert_eq(c::clib_is_far(&far), false)

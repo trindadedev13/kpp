@@ -4,6 +4,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${KPP_TEST_LIBS})
 
 add_library(clib SHARED native/clib.c)
 target_link_libraries(clib PRIVATE Threads::Threads)
+add_library(cpplib SHARED native/cpplib.cpp)
 add_library(plugin SHARED native/plugin.c)
 target_include_directories(plugin PRIVATE ${PROJECT_SOURCE_DIR}/include)
 if(APPLE)
@@ -13,7 +14,22 @@ endif()
 # clib has no optimization, to find errors in the arguments
 target_compile_options(clib PRIVATE -O0)
 
-set(native_tests c only_c plugin)
+set(native_tests c plugin)
+if(KPP_CPP)
+    list(APPEND native_tests c_inline cpp templates)
+elseif(NOT KPP_OBJC)
+    list(APPEND native_tests only_c)
+endif()
+
+# Objective-C needs Apple's runtime: objc_msgSend and ARC.
+# In Linux, tests/objc_gnustep.sh does the same with GNUstep
+if(APPLE AND KPP_OBJC)
+    enable_language(OBJC)
+    add_library(objclib SHARED native/objclib.m)
+    target_compile_options(objclib PRIVATE -fobjc-arc)
+    target_link_libraries(objclib PRIVATE "-framework Foundation")
+    list(APPEND native_tests objc)
+endif()
 
 foreach(name basics collections errors modules scopes structs syntax)
     add_test(NAME language/${name}
@@ -30,7 +46,13 @@ endforeach()
 
 add_executable(test_embed_c embed.c $<TARGET_OBJECTS:kpp_objects>)
 add_executable(test_embed_cpp embed.cpp $<TARGET_OBJECTS:kpp_objects>)
-foreach(name embed_c embed_cpp)
+set(programs embed_c embed_cpp)
+if(KPP_CPP)
+    add_executable(test_decls decls_test.cpp $<TARGET_OBJECTS:kpp_objects>)
+    target_compile_options(test_decls PRIVATE -w)
+    list(APPEND programs decls)
+endif()
+foreach(name ${programs})
     target_include_directories(test_${name} PRIVATE ${PROJECT_SOURCE_DIR}/include)
     target_link_libraries(test_${name} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     set_target_properties(test_${name} PROPERTIES LINKER_LANGUAGE CXX ENABLE_EXPORTS ON)
@@ -50,5 +72,19 @@ if(Python3_FOUND)
         target_link_libraries(test_abi_${seed} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
         target_compile_options(test_abi_${seed} PRIVATE -w)
         add_test(NAME abi/${seed} COMMAND test_abi_${seed})
+
+        if(NOT KPP_CPP)
+            continue()
+        endif()
+        # random classes: layout, virtual bases and virtual tables
+        set(source ${CMAKE_CURRENT_BINARY_DIR}/class_fuzz_${seed}.cpp)
+        add_custom_command(OUTPUT ${source}
+            COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/class_fuzz.py 25 ${seed} > ${source}
+            DEPENDS class_fuzz.py)
+        add_executable(test_classes_${seed} ${source} $<TARGET_OBJECTS:kpp_objects>)
+        target_include_directories(test_classes_${seed} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+        target_link_libraries(test_classes_${seed} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+        target_compile_options(test_classes_${seed} PRIVATE -w -O0)
+        add_test(NAME classes/${seed} COMMAND test_classes_${seed})
     endforeach()
 endif()
