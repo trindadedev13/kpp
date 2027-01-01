@@ -16,7 +16,12 @@
     __VA_ARGS__                                                                                    \
     static char const name[] = #__VA_ARGS__;
 
-#define USED __attribute__((used, noinline))
+#if defined(__APPLE__)
+/** without weak, the linker hides inline constructors and virtual methods */
+#    define USED __attribute__((used, noinline, weak))
+#else
+#    define USED __attribute__((used, noinline))
+#endif
 
 BOTH(cpp_source,
 namespace geo {
