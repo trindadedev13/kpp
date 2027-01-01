@@ -37,6 +37,28 @@ jobs:
         run: cmake --build .build --parallel 4
       - name: Test
         run: ctest --test-dir .build --output-on-failure -j 4
+      - name: Where it crashed
+        if: failure() && runner.os == 'macOS'
+        timeout-minutes: 5
+        working-directory: tests/native
+        run: |
+          for test in cpp templates; do
+            KPP_CACHE=$PWD/../../.build/tests/cache lldb --batch -o run -k "bt 30" -k "disassemble" -k quit \
+              -- ../../.build/kpp -I ../../.build/tests/lib $test.kpp 2>&1 | tail -80
+          done
+
+  only_c:
+    name: Without C++ and Objective-C
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B .build -DCMAKE_BUILD_TYPE=Release -DKPP_CPP=OFF -DKPP_OBJC=OFF
+      - name: Build
+        run: cmake --build .build --parallel 4
+      - name: Test
+        run: ctest --test-dir .build --output-on-failure -j 4
 
   sanitizers:
     name: ASAN and UBSAN

@@ -1,0 +1,117 @@
+// the runtime knows the types of the fields of a struct, but not their names
+@cdef("
+  struct ShapeSize { double width, height; };
+  struct ShapeBox { double x, y, width, height; };
+")
+let Shape = @objc("Shape", "objclib")
+let before = Shape.alive()
+
+// initWithWidth:height: is initWithWidth_height_
+let s = Shape.alloc().initWithWidth_height_(3, 4)
+assert_eq(s.area(), 12.0)
+assert_eq(s.label(), "shape")
+assert_eq(Shape.alive(), before + 1)
+
+// structs in registers and in memory (objc_msgSend_stret)
+assert_eq(s.size().height, 4.0)
+assert_eq(s.box().height, 4.0)
+assert_eq(s.box().y, 2.0)
+s.setTag_(5)
+assert_eq(s.tag(), 5)
+s.tag = 6
+assert_eq(s.tag(), 6)
+
+// blocks
+assert_eq(s.apply_to_(objc_block("int (int)", work(v) v * 3 end), 5), 15)
+assert(s.make_(objc_block("id ()", work() s end)) == s)
+
+// ARC: the memory is released when nobody uses it
+s = null
+assert_eq(Shape.alive(), before)
+let owned = Shape.newSquare_(2)
+assert_eq(owned.area(), 4.0)
+owned = null
+assert_eq(Shape.alive(), before)
+autoreleasepool(work()
+  for i in 0..100
+    Shape.unit()
+  end
+end)
+assert_eq(Shape.alive(), before)
+
+let weak = null
+autoreleasepool(work()
+  let strong = Shape.newSquare_(1)
+  weak = objc_weak(strong)
+  assert(weak.get() == strong)
+end)
+assert_eq(weak.get(), null)
+
+// Foundation objects are created from the values of the language
+assert_eq(Shape.newSquare_(1).countOf_([1, "two", 3.5]), 3)
+let NSString = @objc("NSString")
+let text = NSString.stringWithUTF8String_("hello")
+assert_eq(text.length(), 5)
+assert_eq(string(text.uppercaseString()), "HELLO")
+let formatted = NSString.stringWithFormat_("%@ %d %ld %.2f %@", "a", 1, 2L, 3.5, [1])
+assert(string(formatted).starts_with("a 1 2 3.50 ("), formatted)
+assert_eq(@objc("NSArray").arrayWithObjects_("a", "b", "c").count(), 3)
+let list = @objc("NSMutableArray").array()
+list.addObject_("a")
+list.addObject_(["key": 1])
+assert_eq(list.count(), 2)
+assert_eq(string(list.objectAtIndex_(0)), "a")
+
+// a struct that inherits from a class is a class too
+struct circle : Shape
+  let radius = 0
+
+  work initialize(self, radius)
+    super.initWithWidth_height_(radius, radius)
+    self.radius = radius
+  end
+
+  work area(self)
+    3.0 * self.radius * self.radius
+  end
+end
+let c = circle(2)
+assert_eq(c.area(), 12.0)
+assert_eq(c.doubled(), 24.0) // Objective-C calls our area
+assert_eq(c.size().width, 2.0)
+assert(c.is_a(Shape))
+c = null
+assert_eq(Shape.alive(), before)
+
+// a delegate that only Objective-C keeps alive doesn't lose its fields
+let NSObject = @objc("NSObject")
+struct listener : NSObject
+  let value = 0
+
+  work initialize(self, value)
+    super.init()
+    self.value = value
+  end
+
+  work shapeValue_(self, shape) -> int
+    self.value
+  end
+
+  work shapeTitle_(self, shape)
+    "title"
+  end
+end
+autoreleasepool(work()
+  let shape = Shape.newSquare_(1)
+  shape.delegate = listener(42)
+  assert_eq(string(shape.ask()), "title=42")
+end)
+assert_eq(Shape.alive(), before)
+
+let failed = false
+try
+  Shape.unit().nothing()
+catch e
+  failed = true
+end
+assert(failed)

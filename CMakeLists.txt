@@ -9,6 +9,8 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(KPP_STATIC "Build static library" ON)
 option(KPP_SHARED "Build shared library" ON)
+option(KPP_CPP "Use C++ libraries: classes, templates and inline functions" ON)
+option(KPP_OBJC "Use Objective-C classes" ON)
 option(KPP_TESTS "Build the tests" ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -35,8 +37,6 @@ set(KPP_SOURCES
     src/ffi/decls.cpp
     src/ffi/library.cpp
     src/ffi/marshal.cpp
-    src/ffi/no_cpp.cpp
-    src/ffi/no_objc.cpp
     src/ffi/toolchain.cpp
     src/interpreter.cpp
     src/lexer.cpp
@@ -46,12 +46,32 @@ set(KPP_SOURCES
     src/vm.cpp
 )
 
+# the bridges that can be left out. Without them only C can be called
+set(KPP_DEFINITIONS)
+if(KPP_CPP)
+    list(APPEND KPP_SOURCES
+        src/ffi/class_layout.cpp
+        src/ffi/cpp.cpp
+        src/ffi/cpp_bridge.cpp
+        src/ffi/dynamic.cpp
+        src/ffi/glue.cpp)
+else()
+    list(APPEND KPP_SOURCES src/ffi/no_cpp.cpp)
+    list(APPEND KPP_DEFINITIONS KPP_NO_CPP)
+endif()
+if(KPP_OBJC)
+    list(APPEND KPP_SOURCES src/ffi/objc.cpp)
+else()
+    list(APPEND KPP_SOURCES src/ffi/no_objc.cpp)
+    list(APPEND KPP_DEFINITIONS KPP_NO_OBJC)
+endif()
+
 # compiled once, used by the libraries and by the executable. Nothing else is needed: the only
 # dependencies are the standard library, threads and dlopen
 add_library(kpp_objects OBJECT ${KPP_SOURCES})
 target_include_directories(kpp_objects PUBLIC include)
 target_link_libraries(kpp_objects PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
-target_compile_definitions(kpp_objects PRIVATE KPP_NO_CPP KPP_NO_OBJC)
+target_compile_definitions(kpp_objects PRIVATE ${KPP_DEFINITIONS})
 target_compile_options(kpp_objects PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 
 # static lib

@@ -1,0 +1,37 @@
+// the C++ compiler runs only in the first time
+let std = @cinclude("map").std
+
+let ages = std::map<std::string, int>()
+ages["ana"] = 20
+ages["bob"] = 30
+for name, age in ages
+  println(name, age)
+end
+
+// C++ in the same file
+let code = @cppdef("
+  #include <algorithm>
+  #include <vector>
+
+  template <class C, class F>
+  void sort_by(C &c, F f) { std::sort(c.begin(), c.end(), f); }
+
+  template <class T>
+  std::vector<T> repeat(T value, int times) { return std::vector<T>(times, value); }
+")
+
+let numbers = code::std::vector<int>([3, 1, 2])
+code::sort_by(numbers, work(a: int, b: int) -> bool { a > b })
+println(numbers.to_array())
+println(code::repeat("ha", 3).to_array())
+
+// a template can be the parent of a struct
+struct stack : code::std::vector<int>
+  work top(self)
+    self[self.size() - 1]
+  end
+end
+
+let s = stack([1, 2])
+s.push_back(30)
+println(s.top(), s.size())
