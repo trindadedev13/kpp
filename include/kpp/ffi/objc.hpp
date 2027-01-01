@@ -4,7 +4,7 @@
  */
 /*
  * Objective-C. Everything is discovered at runtime: classes, methods and their types.
- * The runtime is only loaded when it's used, and both Apple's and GNU's are supported.
+ * The runtime is only loaded when it's used, and it must have Apple's API: objc_msgSend and ARC.
  */
 #pragma once
 

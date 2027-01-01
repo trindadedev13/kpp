@@ -434,11 +434,48 @@ static bool returns_reference(std::string const &selector)
     return false;
 }
 
+/** stringWithFormat:, arrayWithObjects:... The runtime doesn't know which methods have variable
+ *  arguments, only the headers do, so it has to be guessed by the name */
+static bool is_variadic(std::string selector)
+{
+    for (char &c : selector)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto const end = selector.rfind(':');
+    if (end == std::string::npos)
+        return false;
+    auto const colon = selector.rfind(':', end - 1);
+    auto const last = selector.substr(colon == std::string::npos ? 0 : colon + 1);
+    return last.find("format") != std::string::npos || last.find("objects") != std::string::npos;
+}
+
+static void *box(object_ref const &v);
+
+/** %@ needs objects, and %ld needs 64 bits. Little endian, so %d works with them too */
+static object_ref variadic_arg(object_ref const &v)
+{
+    switch (v->kind())
+    {
+    case object_kind::string:
+    case object_kind::array:
+    case object_kind::map:
+        return from_c(box(v), false, false);
+    case object_kind::int_:
+    case object_kind::boolean:
+    {
+        long long i = 0;
+        obj::to_integer(v, i);
+        return obj::long_integer(static_cast<long>(i));
+    }
+    default:
+        return v;
+    }
+}
+
 static object_ref call_method(interpreter &in,
                               obj::type_object *declared_in,
                               object_ref const &self,
                               std::string const &name,
-                              args_t const &args)
+                              args_t args)
 {
     auto &rt = runtime::get();
     bool const super = std::exchange(in.calling_super, false);
@@ -454,12 +491,23 @@ static object_ref call_method(interpreter &in,
     if (!method)
         panic("{} doesn't respond to {}", rt.class_getName(rt.object_getClass(id)), selector);
 
+    /** the result is retained before the pool is drained, so temporaries never accumulate */
+    autorelease_pool pool;
     ffi::cpp_function fn;
     fn.name = selector;
     fn.sig = parse_method_types(rt.method_getTypeEncoding(method));
-    /** NSLog-like methods: everything after the declared arguments */
     if (args.size() > fn.sig->params.size())
-        panic("{} expects {} arguments, got {}", selector, fn.sig->params.size(), args.size());
+    {
+        if (!is_variadic(selector) || fn.sig->params.empty())
+            panic("{} expects {} arguments, got {}", selector, fn.sig->params.size(), args.size());
+        auto sig = std::make_shared<signature>(*fn.sig);
+        sig->variadic = true;
+        for (auto i = sig->params.size(); i < args.size(); ++i)
+            args[i] = variadic_arg(args[i]);
+        /** the lists end with nil, and it's ignored by the formats */
+        args.push_back(obj::null());
+        fn.sig = std::move(sig);
+    }
 
     /** the version of objc_msgSend depends on the returned value, just like in the compiler */
     bool const stret = ffi::returned_by_address(*fn.sig->ret);
@@ -481,8 +529,6 @@ static object_ref call_method(interpreter &in,
 
     /** The rules of ARC: init consumes a reference of the receiver, and these families return
      *  a reference that is ours. Everything else is retained by from_c */
-    /** the result is retained before the pool is drained, so temporaries never accumulate */
-    autorelease_pool pool;
     if (belongs_to_family(selector, "init") && self->kind() == object_kind::objc)
         rt.retain(id);
     auto result = ffi::call_c(in, fn, address, {first, sel}, args);

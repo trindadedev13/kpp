@@ -32,7 +32,8 @@ foreach(name basics collections errors modules structs syntax)
 endforeach()
 foreach(name ${native_tests})
     add_test(NAME native/${name}
-        COMMAND kpp -I ${KPP_TEST_LIBS} ${CMAKE_CURRENT_SOURCE_DIR}/native/${name}.kpp)
+        COMMAND kpp -I ${KPP_TEST_LIBS} ${CMAKE_CURRENT_SOURCE_DIR}/native/${name}.kpp
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/native)
 endforeach()
 
 add_executable(test_decls decls_test.cpp $<TARGET_OBJECTS:kpp_objects>)

@@ -6,7 +6,10 @@
 #include <climits>
 #include <cmath>
 #include <limits>
+#include <locale>
 #include <random>
+#include <sstream>
+#include <version>
 
 #include "helpers.hpp"
 
@@ -80,6 +83,20 @@ static object_ref to_integer_object(char const *name, args_t const &args)
     return obj::number(i);
 }
 
+/** false if there's anything besides the number */
+static bool parse_real(std::string const &text, double &out)
+{
+#if defined(__cpp_lib_to_chars)
+    auto const r = std::from_chars(text.data(), text.data() + text.size(), out);
+    return r.ec == std::errc{} && r.ptr == text.data() + text.size();
+#else
+    /** the libc++ of Apple doesn't have from_chars for double */
+    std::istringstream stream{text};
+    stream.imbue(std::locale::classic());
+    return !text.empty() && text[0] != '+' && stream >> out && stream.peek() == EOF;
+#endif
+}
+
 static object_ref to_double_object(args_t const &args)
 {
     check_args("double", args, 1, 1);
@@ -87,8 +104,7 @@ static object_ref to_double_object(args_t const &args)
     {
         auto const text = trimmed(s->value);
         double d = 0;
-        auto const r = std::from_chars(text.data(), text.data() + text.size(), d);
-        if (r.ec != std::errc{} || r.ptr != text.data() + text.size())
+        if (!parse_real(text, d))
             panic("\"{}\" is not a number", s->value);
         return obj::real(d);
     }

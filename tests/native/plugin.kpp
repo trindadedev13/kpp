@@ -1,4 +1,4 @@
-let p = @cinclude("plugin.h", "plugin", ["-I../../include", "-Iinclude"])
+let p = @cinclude("plugin.h", "plugin", ["-I../../include"])
 assert_eq(p::plugin_reverse([1, "a", null]), [null, "a", 1])
 assert_eq(p::plugin_call_twice(work(x) { x * 2 }, 5), 20)
 assert_eq(p::plugin_call_twice(work(x) { throw "oops" }, 5), "oops")

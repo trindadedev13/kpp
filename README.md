@@ -327,7 +327,9 @@ end
 - `objc_weak(object).get()` is a `__weak` reference, `autoreleasepool(fn)` is `@autoreleasepool`.
 - Before using methods with structs, declare them so the fields have names:
   `@cdef("struct CGPoint { double x, y; };")`.
-- Methods with variable arguments, like `stringWithFormat:`, aren't supported. Use `"{}".format(x)`.
+- Methods with variable arguments work when the last part of the name has "format" or "objects", like
+  `stringWithFormat:` and `arrayWithObjects:`. The final `nil` is added automatically. The runtime
+  doesn't know which ones are variadic, so it's decided by the name.
 
 ## Embedding
 
