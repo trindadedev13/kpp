@@ -87,6 +87,7 @@ protected:
     }
 
 private:
+    friend struct jit::layout;
     obj::type_object *m_type;
     object_kind m_kind;
 };
@@ -205,6 +206,13 @@ struct function
 
     /** native */
     native_fn native;
+    /** the ones that the JIT knows how to do */
+    enum class known : std::uint8_t
+    {
+        none,
+        array_push,
+        array_size
+    } known = known::none;
     /** Type::fn(x) passes x as an argument, never as self */
     bool is_static = false;
 

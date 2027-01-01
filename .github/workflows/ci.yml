@@ -48,13 +48,15 @@ jobs:
           done
 
   only_c:
-    name: Without C++ and Objective-C
+    name: Without C++, Objective-C and JIT
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S . -B .build -DCMAKE_BUILD_TYPE=Release -DKPP_CPP=OFF -DKPP_OBJC=OFF
+        run: |
+          cmake -S . -B .build -DCMAKE_BUILD_TYPE=Release \
+            -DKPP_CPP=OFF -DKPP_OBJC=OFF -DKPP_JIT=OFF
       - name: Build
         run: cmake --build .build --parallel 4
       - name: Test

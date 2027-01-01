@@ -13,6 +13,7 @@
 
 #include "kpp/bytecode.hpp"
 #include "kpp/ffi/marshal.hpp"
+#include "jit/jit.hpp"
 #include "kpp/interpreter.hpp"
 
 namespace kpp
@@ -26,6 +27,32 @@ static constexpr std::size_t max_frames = 200'000;
 static constexpr std::size_t max_values = 16'000'000;
 
 /**** the stack ****/
+
+interpreter::frame_stack::~frame_stack()
+{
+    while (!empty())
+        pop_back();
+    std::allocator<frame>{}.deallocate(first, static_cast<std::size_t>(limit - first));
+}
+
+void interpreter::frame_stack::grow()
+{
+    auto const count = size();
+    /** never more than the maximum, because machine code only looks at the capacity */
+    auto const capacity =
+        std::max(count + 16, std::min(std::max<std::size_t>(count * 2, 64), max_frames));
+    auto *to = std::allocator<frame>{}.allocate(capacity);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        new (to + i) frame{std::move(first[i])};
+        first[i].~frame();
+    }
+    if (first)
+        std::allocator<frame>{}.deallocate(first, static_cast<std::size_t>(limit - first));
+    first = to;
+    last = to + count;
+    limit = to + capacity;
+}
 
 object_ref *interpreter::value_stack::grow(std::size_t &i, std::size_t count)
 {
@@ -141,10 +168,33 @@ void interpreter::enter(
                               .registers = registers,
                               .top = registers + code.registers,
                               .chunk = chunk,
+                              .limit = m_state.stack.chunks[chunk].end(),
                               .captures = fn.captures.data(),
                               .env = fn.env.get(),
                               .own_env = fn.env.get(),
                               .callee = std::move(callee)});
+}
+
+bool interpreter::enter_constructor(obj::type_object *type, object_ref *args, std::size_t count)
+{
+    static symbol const initialize{"initialize"};
+    for (auto *t = type; t; t = t->base)
+        if (t->convert || t->allocate || t->layout || t->dynamic_method || !t->extra_bases.empty())
+            return false;
+    auto const method = type->find_method(initialize);
+    auto *const fn = as<obj::function_object>(method);
+    auto const chunk = m_state.frames.back().chunk;
+    /** there must be a place for the object, and it can't be separated from the others */
+    if (!fn || !fn->fn.code || !fn->fn.code->function ||
+        args + count + 2 + fn->fn.code->registers > m_state.stack.chunks[chunk].end())
+        return false;
+    auto object = construct(type);
+    init_fields(object, type);
+    std::move_backward(args, args + count, args + count + 1);
+    args[-1] = object;
+    enter(method, std::move(object), args + 1, count, chunk);
+    m_state.frames.back().constructs = true;
+    return true;
 }
 
 void interpreter::close_frame()
@@ -179,6 +229,7 @@ object_ref interpreter::run_program(code const &program, scope &env)
                               .registers = registers,
                               .top = registers + program.registers,
                               .chunk = chunk,
+                              .limit = m_state.stack.chunks[chunk].end(),
                               .env = &env,
                               .own_env = &env,
                               .entry = true});
@@ -196,7 +247,7 @@ interpreter::call_native(object_ref const &callee, object_ref const &self, args_
     m_state.frames.push_back({.name = &fn.name, .registers = top, .top = top, .chunk = chunk});
     struct leave
     {
-        std::vector<frame> &frames;
+        frame_stack &frames;
         ~leave()
         {
             frames.pop_back();
@@ -220,7 +271,7 @@ object_ref interpreter::run()
     {
         try
         {
-            return run_frames(depth);
+            return run_frames<false>(depth);
         }
         catch (script_error const &error)
         {
@@ -275,6 +326,7 @@ bool interpreter::handle_error(std::size_t depth, script_error const &error)
             f.registers[h.error] = std::move(value);
             f.env = h.env == no_register ? f.own_env : names_of(f.registers[h.env]);
             f.next = code->body.data() + h.target;
+            f.resume = nullptr;
             m_state.control = flow::none;
             return true;
         }
@@ -329,11 +381,12 @@ object_ref interpreter::find_variable(symbol name)
     return v ? *v : nullptr;
 }
 
-/** the cell of a variable, created when it doesn't have one yet */
-static object_ref const &to_cell(object_ref &variable)
+/** the cell of a variable, created when it doesn't have one yet. Something else there is an old
+ *  value, which machine code doesn't remove */
+static object_ref const &cell_of(object_ref &variable)
 {
-    if (!variable->is(object_kind::cell))
-        variable = obj::make_object<cell>(std::move(variable));
+    if (!variable.is(object_kind::cell))
+        variable = obj::make_object<cell>(nullptr);
     return variable;
 }
 
@@ -346,7 +399,7 @@ static function new_function(code const &c, object_ref *registers, object_ref co
     fn.env = env.shared_from_this();
     fn.captures.reserve(c.captures.size());
     for (auto const &i : c.captures)
-        fn.captures.push_back(i.from_register ? to_cell(registers[i.index]) : captures[i.index]);
+        fn.captures.push_back(i.from_register ? cell_of(registers[i.index]) : captures[i.index]);
     for (auto const &[index, type] : c.types)
         fn.types.emplace_back(index,
                               obj::make_object<obj::function_object>(
@@ -553,9 +606,12 @@ static bool both(object_kind kind, object_ref const &a, object_ref const &b)
     return a.is(kind) && b.is(kind);
 }
 
+template <bool single>
 object_ref interpreter::run_frames(std::size_t depth)
 {
     (void)depth;
+    bool executed = false;
+    void *native = nullptr;
     auto &frames = m_state.frames;
     code const *code = nullptr;
     instruction const *pc = nullptr;
@@ -590,6 +646,13 @@ object_ref interpreter::run_frames(std::size_t depth)
     auto jump = [&](std::uint32_t target)
     {
         pc = code->body.data() + target;
+    };
+    /** the same, and when going back it may be time to use machine code */
+    auto jump_back = [&](std::uint32_t target)
+    {
+        bool const back = code->body.data() + target < pc;
+        pc = code->body.data() + target;
+        return back && ++code->loop_count >= code->loop_limit;
     };
     /** writes the result after freeing the operands, which may be in the same register */
     auto finish = [&](instruction const &in, object_ref value)
@@ -690,15 +753,88 @@ object_ref interpreter::run_frames(std::size_t depth)
                 regs[in.c] = nullptr;                                                              \
         }                                                                                          \
         if (result == (in.a != 0))                                                                 \
-            jump(pc->wide);                                                                        \
+        {                                                                                          \
+            if (jump_back(pc->wide)) [[unlikely]]                                                  \
+                goto hot_loop;                                                                     \
+        }                                                                                          \
         else                                                                                       \
             pc++;                                                                                  \
         break;                                                                                     \
     }
 
     load();
+    if (!single && code->function && pc == code->body.data())
+        goto start_function;
     while (true)
     {
+        if (single)
+        {
+            if (executed)
+            {
+            pause:
+                save();
+                m_state.paused = true;
+                return nullptr;
+            }
+            executed = true;
+            m_state.entered = false;
+        }
+        if (false)
+        {
+        hot_loop:
+            if (single)
+                goto pause;
+            save();
+            native = jit::find_loop(
+                *code, static_cast<std::uint32_t>(pc - code->body.data()), regs);
+            if (!native)
+                continue;
+            goto run_native;
+        start_function:
+            if (single)
+            {
+                m_state.entered = true;
+                goto pause;
+            }
+            native = code->native;
+            if (!native && ++code->calls >= code->calls_limit)
+                native = jit::find_function(*code, regs);
+            if (!native)
+                continue;
+        run_native:
+            if (single)
+                goto pause;
+            frames.back().resume = nullptr;
+            switch (jit::run(native, &m_state, regs))
+            {
+            case jit::status::returned:
+                return std::move(m_state.returned);
+            case jit::status::step:
+                returned = run_frames<true>(depth);
+                if (!m_state.paused)
+                    return returned;
+                returned = nullptr;
+                load();
+                if (m_state.entered)
+                    goto start_function;
+                if ((native = frames.back().resume))
+                    goto run_native;
+                continue;
+            case jit::status::unexpected:
+                load();
+                jit::learn(*code, pc, regs);
+                break;
+            case jit::status::other_types:
+                load();
+                jit::forget(*code, pc);
+                break;
+            case jit::status::leave:
+                break;
+            }
+            load();
+            continue;
+        }
+
         auto const &in = *pc++;
         switch (in.code)
         {
@@ -720,16 +856,18 @@ object_ref interpreter::run_frames(std::size_t depth)
                 *r = nullptr;
             break;
         case op::get_cell:
-            regs[in.a] = regs[in.b] ? static_cast<cell &>(*regs[in.b]).value : nullptr;
+            regs[in.a] = regs[in.b].is(object_kind::cell)
+                             ? static_cast<cell &>(*regs[in.b]).value
+                             : nullptr;
             break;
         case op::set_cell:
-            if (regs[in.a])
+            if (regs[in.a].is(object_kind::cell))
                 static_cast<cell &>(*regs[in.a]).value = read(in.b);
             else
                 regs[in.a] = obj::make_object<cell>(read(in.b));
             break;
         case op::box:
-            to_cell(regs[in.a]);
+            regs[in.a] = obj::make_object<cell>(std::move(regs[in.a]));
             break;
         case op::get_capture:
             regs[in.a] = static_cast<cell &>(*frames.back().captures[in.b]).value;
@@ -814,7 +952,8 @@ object_ref interpreter::run_frames(std::size_t depth)
 
         /**** jumps ****/
         case op::jump:
-            jump(in.wide);
+            if (jump_back(in.wide)) [[unlikely]]
+                goto hot_loop;
             break;
         case op::jump_if:
         case op::jump_unless:
@@ -823,8 +962,8 @@ object_ref interpreter::run_frames(std::size_t depth)
             bool const result = v.is(object_kind::boolean) ? v.as_bool() : obj::is_true(v);
             if (in.flags & temporary_a)
                 regs[in.a] = nullptr;
-            if (result == (in.code == op::jump_if))
-                jump(in.wide);
+            if (result == (in.code == op::jump_if) && jump_back(in.wide)) [[unlikely]]
+                goto hot_loop;
             break;
         }
         case op::jump_if_some:
@@ -1011,14 +1150,21 @@ object_ref interpreter::run_frames(std::size_t depth)
                         panic("blocks don't have arguments");
                     enter(std::move(callee), std::move(self), args, in.c, frames.back().chunk);
                     frames.back().result = in.a;
-                    load();
-                    break;
+                        load();
+                    goto start_function;
                 }
                 calling_super = in.code == op::call_super;
                 auto list = make_args(args, in.c);
                 returned = call_native(callee, self, list);
                 calling_super = false;
                 free_args(list);
+            }
+            else if (auto *type = as<obj::type_object>(callee);
+                     type && enter_constructor(type, args, in.c))
+            {
+                frames.back().result = in.a;
+                load();
+                goto start_function;
             }
             else
                 returned = call(callee, make_args(args, in.c));
@@ -1067,7 +1213,7 @@ object_ref interpreter::run_frames(std::size_t depth)
                 enter(std::move(callee), std::move(self), args, in.c, frames.back().chunk);
                 frames.back().result = in.a;
                 load();
-                break;
+                goto start_function;
             }
             {
                 auto list = make_args(args, in.c);
@@ -1100,13 +1246,20 @@ object_ref interpreter::run_frames(std::size_t depth)
         {
             auto const result = frames.back().result;
             bool const entry = frames.back().entry;
+            if (frames.back().constructs)
+                returned = std::move(regs[-1]);
             close_frame();
             if (entry)
+            {
+                m_state.paused = false;
                 return returned;
+            }
             load();
             if (result != no_register)
                 regs[result] = std::move(returned);
             returned = nullptr;
+            if ((native = frames.back().resume))
+                goto run_native;
             break;
         }
         case op::block_ret:
@@ -1126,6 +1279,7 @@ object_ref interpreter::run_frames(std::size_t depth)
                 if (entry)
                 {
                     m_state.control = leaving;
+                    m_state.paused = false;
                     return returned;
                 }
                 load();
@@ -1147,6 +1301,7 @@ object_ref interpreter::run_frames(std::size_t depth)
                 if (loop->result != no_register)
                     regs[loop->result] = obj::null();
                 auto &f = frames.back();
+                f.resume = nullptr;
                 f.env = loop->env == no_register ? f.own_env : names_of(regs[loop->env]);
                 jump(leaving == flow::break_ ? loop->break_target : loop->continue_target);
                 break;
@@ -1354,7 +1509,7 @@ object_ref interpreter::run_frames(std::size_t depth)
         {
             auto result = address_of(read(in.c));
             if (!result)
-                result = reference_to(in.code == op::ref_cell ? to_cell(regs[in.b])
+                result = reference_to(in.code == op::ref_cell ? cell_of(regs[in.b])
                                                               : frames.back().captures[in.b]);
             finish(in, std::move(result));
             break;

@@ -17,6 +17,7 @@
 
 #include "cli/cli.hpp"
 #include "kpp.h"
+#include "jit/jit.hpp"
 #include "kpp/ffi/marshal.hpp"
 #include "kpp/ffi/objc.hpp"
 #include "kpp/lexer.hpp"
@@ -55,6 +56,8 @@ options before the file:
 environment:
   KPP_PATH                           more folders for modules, separated by ':'
   CC, CXX                            compiler used by @cinclude to read headers
+  KPP_JIT                            0 only uses the virtual machine, 1 turns everything into
+                                     machine code in the first time
 )";
 
 std::string read_source(fs::path const &path)
@@ -268,12 +271,14 @@ static int command_info()
 #else
     auto const *abi = "none, C functions can't be called in this platform";
 #endif
-    std::printf("version     %s\nexecutable  %s\nC calls     %s\nlibraries   C%s%s\nmodules    ",
+    std::printf("version     %s\nexecutable  %s\nC calls     %s\nlibraries   C%s%s\nJIT         %s\n"
+                "modules    ",
                 KPP_VERSION,
                 executable_path().c_str(),
                 abi,
                 ffi::has_cpp() ? ", C++" : "",
-                objc::is_built() ? ", Objective-C" : "");
+                objc::is_built() ? ", Objective-C" : "",
+                jit::name() ? jit::name() : "no");
     for (auto const &p : search_paths())
         std::printf(" %s", p.c_str());
     std::puts("");

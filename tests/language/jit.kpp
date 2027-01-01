@@ -1,0 +1,469 @@
+// what changes when a function or a loop is already machine code. It's also run with KPP_JIT=1,
+// where everything is compiled at the first time
+
+work is_near(a, b)
+  a - b < 0.0001 && b - a < 0.0001
+end
+
+// ints become longs when they don't fit
+work sum(n, start)
+  let total = start
+  for i in 0..n
+    total += i
+  end
+  total
+end
+assert_eq(sum(300, 0), 44850)
+assert_eq(sum(300, 2147483000), 2147527850)
+assert_eq(sum(100000, 0), 4999950000)
+assert_eq(sum(300, 0.5), 44850.5)
+assert_eq(sum(300, 9000000000), 9000044850)
+
+work power(x, n)
+  let r = 1
+  while n > 0
+    r = r * x
+    n -= 1
+  end
+  r
+end
+for i in 0..300
+  assert_eq(power(2, 10), 1024)
+end
+assert_eq(power(2, 40), 1099511627776)
+assert_eq(power(3, 35), 50031545098999707)
+assert_eq(power(0.5, 2), 0.25)
+assert_eq(power(-2, 31), -2147483648)
+assert_eq(power(2, 31), 2147483648)
+
+let smallest = 0
+for i in 0..200
+  smallest = -2147483647 - 1
+end
+assert_eq(smallest - 1, -2147483649)
+assert_eq(smallest + 0, -2147483648)
+
+// division and remainder
+work divide(a, b) a / b end
+work rest(a, b) a % b end
+for i in 0..300
+  assert_eq(divide(7, 2), 3)
+  assert_eq(rest(7, 2), 1)
+end
+assert_eq(divide(-7, 2), -3)
+assert_eq(divide(7, -2), -3)
+assert_eq(rest(-7, 2), -1)
+assert_eq(rest(7, -2), 1)
+assert_eq(divide(7, -1), -7)
+assert_eq(rest(7, -1), 0)
+assert_eq(divide(-2147483648, -1), 2147483648)
+assert_eq(divide(9000000000, 2), 4500000000)
+assert_eq(divide(7.0, 2), 3.5)
+assert_eq(rest(7.5, 2), 1.5)
+let failed = 0
+for i in 0..300
+  try
+    divide(i, 0)
+  catch (e)
+    failed += 1
+  end
+  try
+    rest(i, 0)
+  catch (e)
+    failed += 1
+  end
+end
+assert_eq(failed, 600)
+
+// dividing by a constant is a multiplication
+work constants(x)
+  [x / 1, x / 2, x / 3, x / 7, x / 10, x / 641, x / 1000003, x / 2147483647,
+   x % 1, x % 2, x % 3, x % 7, x % 10, x % 641, x % 1000003, x % 2147483647]
+end
+work slowly(x)
+  let out = []
+  for d in [1, 2, 3, 7, 10, 641, 1000003, 2147483647]
+    out.push(divide(x, d))
+  end
+  for d in [1, 2, 3, 7, 10, 641, 1000003, 2147483647]
+    out.push(rest(x, d))
+  end
+  out
+end
+for x in [0, 1, -1, 2, -2, 6, -6, 7, -7, 9, 10, 11, -10, 640, 641, -641, 1000002, 1000003,
+          2147483646, 2147483647, -2147483647, -2147483648, 123456789, -987654321]
+  for i in 0..10
+    assert_eq(constants(x), slowly(x))
+  end
+end
+
+// bits
+work bits(a, b)
+  [a & b, a | b, a ^ b, a << 3, a >> 2]
+end
+for i in 0..300
+  assert_eq(bits(12, 10), [8, 14, 6, 96, 3])
+end
+assert_eq(bits(-12, 10), [0, -2, -2, -96, -3])
+assert_eq(bits(2147483647, 1), [1, 2147483647, 2147483646, 17179869176, 536870911])
+assert_eq(bits(9000000000, 255), [0, 9000000255, 9000000255, 72000000000, 2250000000])
+
+// comparisons, also with something that isn't a number
+work order(a, b)
+  let out = 0
+  if a < b
+    out += 1
+  end
+  if a <= b
+    out += 2
+  end
+  if a > b
+    out += 4
+  end
+  if a >= b
+    out += 8
+  end
+  if a == b
+    out += 16
+  end
+  if a != b
+    out += 32
+  end
+  out
+end
+work values_of(a, b)
+  [a < b, a <= b, a > b, a >= b, a == b, a != b]
+end
+for i in 0..300
+  assert_eq(order(1, 2), 35)
+  assert_eq(order(2, 2), 26)
+  assert_eq(order(3, 2), 44)
+end
+assert_eq(order(1.5, 2.5), 35)
+assert_eq(order(2.5, 2), 44)
+assert_eq(order(9000000000, 2), 44)
+assert_eq(order("a", "b"), 35)
+let nan = 0.0 / 0.0
+assert_eq(order(nan, 1.0), 32)
+assert_eq(order(nan, nan), 32)
+for i in 0..300
+  assert_eq(order(nan, 1.0), 32)
+  assert_eq(values_of(nan, 1.0), [false, false, false, false, false, true])
+  assert_eq(values_of(1.0, 1.0), [false, true, false, true, true, false])
+end
+
+// the type of a variable changes in the middle of a loop
+let changing = 0
+let seen = []
+for i in 0..1000
+  if i == 500
+    changing = 0.5
+  end
+  if i == 700
+    changing = "text"
+  end
+  if i == 701
+    changing = [1]
+  end
+  if i == 702
+    changing = null
+  end
+  if i == 703
+    changing = 1
+  end
+  if changing == null || i == 499 || i == 501 || i == 999
+    seen.push(changing)
+  end
+  if i < 700 || i > 703
+    changing += 1
+  end
+end
+assert_eq(seen, [499, 1.5, null, 296])
+
+work describe(x)
+  if x
+    return "yes " + x
+  end
+  "no"
+end
+for i in 0..200
+  assert_eq(describe(i % 2 == 0), ["yes true", "no"][i % 2])
+end
+assert_eq(describe(null), "no")
+assert_eq(describe(0), "no")
+assert_eq(describe(2), "yes 2")
+assert_eq(describe("x"), "yes x")
+
+// errors inside of hot loops
+let caught = 0
+let after = 0
+for i in 0..1000
+  try
+    if i % 10 == 3
+      throw("stop")
+    end
+    after += 1
+  catch (e)
+    caught += i
+  end
+end
+assert_eq(caught, 49800)
+assert_eq(after, 900)
+
+work deep_error(n)
+  if n == 0
+    throw("bottom")
+  end
+  deep_error(n - 1) + 1
+end
+for i in 0..20
+  let message = ""
+  try
+    deep_error(200)
+  catch (e)
+    message = e
+  end
+  assert_eq(message, "bottom")
+end
+
+// leaving loops from everywhere
+let steps = 0
+for i in 0..300
+  for j in 0..300
+    if j == 5
+      continue
+    end
+    if j > i % 20
+      break
+    end
+    steps += 1
+  end
+end
+assert_eq(steps, 2925)
+work first_over(list, limit)
+  for v in list
+    if v > limit
+      return v
+    end
+  end
+  null
+end
+for i in 0..300
+  assert_eq(first_over([1, 5, 9], 4), 5)
+  assert_eq(first_over([1, 5, 9], 10), null)
+end
+
+// recursion
+work ackermann(m, n)
+  if m == 0
+    return n + 1
+  end
+  if n == 0
+    return ackermann(m - 1, 1)
+  end
+  ackermann(m - 1, ackermann(m, n - 1))
+end
+assert_eq(ackermann(2, 9), 21)
+work depth(n)
+  if n == 0
+    return 0
+  end
+  depth(n - 1) + 1
+end
+assert_eq(depth(5000), 5000)
+work forever(n) forever(n + 1) end
+let message = ""
+try
+  forever(0)
+catch (e)
+  message = e.message
+end
+assert(message.contains("stack overflow"))
+
+// closures have their own variables
+work counter(by = 1)
+  let n = 0
+  work()
+    n += by
+    n
+  end
+end
+let one = counter()
+let many = counter(0.5)
+for i in 0..500
+  one()
+  many()
+end
+assert_eq(one(), 501)
+assert(is_near(many(), 250.5))
+
+// objects, and who has them
+struct thing
+  let id = 0
+  let next = null
+  work initialize(self, id)
+    self.id = id
+  end
+  work same(self) self end
+  work replace(self, v)
+    let old = self.id
+    self.id = v
+    old
+  end
+end
+work use_things(n)
+  let last = null
+  for i in 0..n
+    let t = thing(i)
+    t.next = last
+    last = t.same()
+    if i % 50 == 0
+      last = null
+    end
+  end
+  last == null
+end
+assert_eq(use_things(500), false)
+assert_eq(use_things(501), true)
+let kept = []
+for i in 0..300
+  kept.push(thing(i).same())
+end
+assert_eq(kept[299].id, 299)
+assert_eq(kept[5].replace("new"), 5)
+assert_eq(kept[5].id, "new")
+
+struct failing
+  let x = 1
+  work initialize(self, x)
+    if x == 150
+      throw("bad")
+    end
+    self.x = x
+    return 5
+  end
+end
+let objects = []
+for i in 0..200
+  try
+    objects.push(failing(i))
+  catch (e)
+    objects.push(e)
+  end
+end
+assert_eq(objects[149].x, 149)
+assert_eq(objects[150], "bad")
+assert_eq(objects[199].x, 199)
+
+// the field of a struct can have any type, and another position
+struct pair
+  let a = 1
+  let b = 2
+end
+struct reversed
+  let b = 20
+  let a = 10
+end
+work total_of(o) o.a * 2 + o.b end
+let all = 0
+for i in 0..400
+  if i % 2 == 0
+    all += total_of(pair())
+  else
+    all += total_of(reversed())
+  end
+end
+assert_eq(all, 8800)
+let p = pair()
+for i in 0..200
+  p.a = i
+  p.b = p.a
+  if i == 150
+    p.b = "x" + i
+  end
+end
+assert_eq(p.b, 199)
+
+struct animal
+  work speak(self) 1 end
+end
+let sounds = 0
+let cat = animal()
+for i in 0..400
+  sounds += cat.speak()
+end
+assert_eq(sounds, 400)
+
+// arrays
+let list = []
+for i in 0..1000
+  list.push(i).push(-i)
+  list[i] = list[i] * 2
+end
+assert_eq(list.size(), 2000)
+let inside = 0
+for i in 0..list.size()
+  inside += list[i]
+end
+let expected = 0
+for v in list
+  expected += v
+end
+assert_eq(inside, expected)
+let errors = 0
+for i in 0..300
+  try
+    list[2000 + i]
+  catch (e)
+    errors += 1
+  end
+end
+assert_eq(errors, 300)
+assert_eq(list[-1], list[1999])
+
+// globals
+let g = 0
+work change_global(v)
+  g = v
+  g
+end
+for i in 0..300
+  assert_eq(change_global(i), i)
+end
+change_global("text")
+assert_eq(g, "text")
+change_global([1, 2])
+assert_eq(g, [1, 2])
+
+// many variables, more than the registers of a processor
+work many_variables(n)
+  let a = 1
+  let b = 2
+  let c = 3
+  let d = 4
+  let e = 5
+  let f = 6
+  let x = 0.5
+  let y = 1.5
+  let z = 2.5
+  let h = 0
+  for i in 0..n
+    a += b
+    b = c + 1
+    c = d - 1
+    d = e ^ 1
+    e = (f + i) % 100
+    f = a % 50
+    x = y * 0.5 + z
+    y = z - x
+    z = x + i
+    h += a + b + c + d + e + f
+  end
+  [a, b, c, d, e, f, x, y, z, h]
+end
+let big = many_variables(1000)
+for i in 0..150
+  many_variables(3)
+end
+assert_eq(many_variables(1000), big)
+assert_eq(many_variables(3).slice(0, 6), [11, 4, 6, 5, 9, 11])

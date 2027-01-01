@@ -11,6 +11,7 @@ option(KPP_STATIC "Build static library" ON)
 option(KPP_SHARED "Build shared library" ON)
 option(KPP_CPP "Use C++ libraries: classes, templates and inline functions" ON)
 option(KPP_OBJC "Use Objective-C classes" ON)
+option(KPP_JIT "Turn what runs many times into machine code" ON)
 option(KPP_TESTS "Build the tests" ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -39,6 +40,7 @@ set(KPP_SOURCES
     src/ffi/marshal.cpp
     src/ffi/toolchain.cpp
     src/interpreter.cpp
+    src/jit/jit.cpp
     src/lexer.cpp
     src/object.cpp
     src/parser.cpp
@@ -64,6 +66,10 @@ if(KPP_OBJC)
 else()
     list(APPEND KPP_SOURCES src/ffi/no_objc.cpp)
     list(APPEND KPP_DEFINITIONS KPP_NO_OBJC)
+endif()
+
+if(NOT KPP_JIT)
+    list(APPEND KPP_DEFINITIONS KPP_NO_JIT)
 endif()
 
 # compiled once, used by the libraries and by the executable. Nothing else is needed: the only

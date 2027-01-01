@@ -19,6 +19,11 @@ namespace kpp
 {
 
 struct object;
+namespace jit
+{
+/** knows where everything is in memory */
+struct layout;
+}
 namespace obj
 {
 struct type_object;
@@ -80,6 +85,7 @@ struct object_base
 
 protected:
     friend struct weak_ref;
+    friend struct jit::layout;
     /** says if the object is still alive, after it's gone */
     struct weak_state
     {
@@ -236,6 +242,7 @@ struct object_ref
     }
 
 private:
+    friend struct jit::layout;
     union data
     {
         bool boolean;
