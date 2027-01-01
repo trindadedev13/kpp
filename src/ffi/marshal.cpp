@@ -418,8 +418,8 @@ void to_c(void *dst, ctype const &type, object_ref const &v, conversion &conv)
         return put<void *>(dst, to_pointer(type, v, conv));
 
     case c_kind::object:
-        conv.objects.push_back(v);
-        return put<void *>(dst, v.get());
+        conv.objects.push_back(obj::box(v));
+        return put<void *>(dst, conv.objects.back().get());
 
     case c_kind::objc_id:
     case c_kind::objc_sel:
@@ -520,8 +520,7 @@ object_ref from_c(void const *src, ctype_ref const &type, object_ref owner)
 
     case c_kind::object:
     {
-        auto *o = get<object *>(src);
-        return o ? o->shared_from_this() : obj::null();
+        return obj::unbox(get<object *>(src));
     }
 
     case c_kind::objc_id:
@@ -733,7 +732,7 @@ void run_callback(interpreter &in,
                  sig.ret->kind == c_kind::objc_id)
             to_c(ret, *sig.ret, result, *keep);
         if (sig.ret->kind == c_kind::object)
-            result->c_retain(); // a new reference, like the functions of kpp.h
+            get<object *>(ret)->retain(); // a new reference, like the functions of kpp.h
         if (sig.ret->kind == c_kind::objc_id)
             objc::retain(get<void *>(ret));
         if (sig.ret->kind == c_kind::object || sig.ret->kind == c_kind::objc_id)
@@ -761,7 +760,7 @@ void *function_pointer(object_ref const &fn, std::shared_ptr<signature> const &s
         if (s == sig || same_signature(*s, *sig))
             return c->code();
 
-    std::weak_ptr<object> weak = fn;
+    weak_ref weak = fn;
     auto &in = interpreter::current();
     auto c = std::make_unique<closure>(sig,
                                        [&in, weak, sig](void *const *args, void *ret)
@@ -878,7 +877,7 @@ object_ref call_c(interpreter &in,
         complete_type(*sig.ret->elem);
 
     /** structs are written directly in their new object */
-    std::shared_ptr<obj::struct_object> result_struct;
+    obj::ref<obj::struct_object> result_struct;
     void *ret;
     if (sig.ret->is_struct() && !sig.ret->is_std_string)
     {
@@ -917,8 +916,8 @@ object_ref call_c(interpreter &in,
         return result_struct;
     }
     auto result = from_c(ret, sig.ret);
-    if (sig.ret->kind == c_kind::object && get<void *>(ret))
-        result->c_release(); // it was a new reference
+    if (sig.ret->kind == c_kind::object && get<object *>(ret))
+        get<object *>(ret)->release(); // it was a new reference
     return result;
 }
 

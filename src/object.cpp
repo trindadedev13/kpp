@@ -58,21 +58,97 @@ void object::define_slot(symbol name, object_ref value)
     slots->set(name, std::move(value));
 }
 
-void object::c_retain()
+/**** references ****/
+
+void object_base::destroy()
 {
-    if (m_c_refs++ == 0)
-        m_c_self = shared_from_this();
+    /** it can't be found anymore, even by its own destructor */
+    if (auto *state = std::exchange(m_weak, nullptr))
+    {
+        __atomic_store_n(&state->object, nullptr, __ATOMIC_RELEASE);
+        weak_ref::drop(state);
+    }
+    /** a temporary reference made by the destructor can't destroy it again */
+    m_refs = 1u << 30;
+    delete this;
 }
 
-void object::c_release()
+weak_ref::weak_ref(object_ref const &o)
 {
-    if (m_c_refs == 0)
+    auto *base = static_cast<object_base *>(o.get());
+    if (!base)
         return;
-    if (--m_c_refs == 0)
+    if (!base->m_weak)
+        base->m_weak = new object_base::weak_state{base, 1};
+    m_state = base->m_weak;
+    __atomic_add_fetch(&m_state->refs, 1, __ATOMIC_RELAXED);
+}
+
+object_ref weak_ref::lock() const
+{
+    auto *o = m_state ? __atomic_load_n(&m_state->object, __ATOMIC_ACQUIRE) : nullptr;
+    return object_ref{static_cast<object *>(o)};
+}
+
+/**** values ****/
+
+obj::type_object *object_ref::type() const
+{
+    auto const &t = obj::types();
+    switch (m_kind)
     {
-        auto last = std::move(m_c_self);
-        m_c_self = nullptr;
+    case object_kind::null:
+        return t.null;
+    case object_kind::boolean:
+        return t.boolean;
+    case object_kind::int_:
+        return t.int_;
+    case object_kind::long_:
+        return t.long_;
+    case object_kind::double_:
+        return t.double_;
+    default:
+        return get()->type();
     }
+}
+
+std::string object_ref::to_str() const
+{
+    return is_object() ? get()->to_str() : repr();
+}
+
+std::string object_ref::repr() const
+{
+    switch (m_kind)
+    {
+    case object_kind::null:
+        return "null";
+    case object_kind::boolean:
+        return as_bool() ? "true" : "false";
+    case object_kind::int_:
+        return std::to_string(as_int());
+    case object_kind::long_:
+        return std::to_string(as_long());
+    case object_kind::double_:
+        return obj::format_real(as_double());
+    default:
+        return get()->repr();
+    }
+}
+
+object_ref object_ref::get_property(symbol name) const
+{
+    return is_object() ? get()->get_property(name) : nullptr;
+}
+
+bool object_ref::set_property(symbol name, object_ref value) const
+{
+    return is_object() && get()->set_property(name, std::move(value));
+}
+
+std::vector<std::string> object_ref::list_properties() const
+{
+    return is_object() ? get()->list_properties() : std::vector<std::string>{};
 }
 
 namespace obj
@@ -80,9 +156,9 @@ namespace obj
 
 type_object *make_type(std::string name, type_object *base)
 {
-    /** never freed. shared_ptr is still needed by shared_from_this */
-    static auto *all = new std::vector<std::shared_ptr<type_object>>;
-    all->push_back(std::make_shared<type_object>(std::move(name), base));
+    /** never freed, but something has to know where they are */
+    static auto *all = new std::vector<ref<type_object>>;
+    all->push_back(make_object<type_object>(std::move(name), base));
     return all->back().get();
 }
 
@@ -193,7 +269,7 @@ void type_object::define_method(std::string const &name, native_fn fn, bool is_s
     methods.set(name, native_function(name, std::move(fn), is_static));
 }
 
-std::string double_object::repr() const
+std::string format_real(double value)
 {
     if (std::isnan(value))
         return "nan";
@@ -244,9 +320,9 @@ std::string map_object::encode(object_ref const &key)
         return "s" + s->value;
     if (key->kind() == object_kind::boolean || key->kind() == object_kind::null)
         return "c" + key->repr();
-    if (auto *d = as<double_object>(key))
-        if (d->value != std::floor(d->value) || std::abs(d->value) > 9e15)
-            return "d" + d->repr();
+    if (key->is(object_kind::double_))
+        if (auto const d = key->as_double(); d != std::floor(d) || std::abs(d) > 9e15)
+            return "d" + key->repr();
     long long v;
     if (to_integer(key, v))
         return "i" + std::to_string(v);
@@ -347,7 +423,7 @@ object_ref struct_object::get_property(symbol name)
             return *v;
     if (layout)
         if (auto f = layout->find_field(name.str(), data))
-            return ffi::read_field(data, *f, shared_from_this());
+            return ffi::read_field(data, *f, self_ref());
     if (layout && ffi::dynamic_part(layout))
         return ffi::dynamic_field(*this, name.str());
     return nullptr;
@@ -414,7 +490,7 @@ object_ref pointer_object::get_property(symbol name)
 
     /** p.x is (*p).x, like -> in C */
     if (address && elem->is_struct() && elem->complete)
-        if (auto view = ffi::from_c(address, elem, shared_from_this()))
+        if (auto view = ffi::from_c(address, elem, self_ref()))
             if (auto v = view->get_property(name))
                 return v;
     if (name == addr)
@@ -425,7 +501,7 @@ object_ref pointer_object::get_property(symbol name)
     {
         if (!address)
             panic("null pointer dereference");
-        return ffi::from_c(address, elem, shared_from_this());
+        return ffi::from_c(address, elem, self_ref());
     }
     return object::get_property(name);
 }
@@ -497,49 +573,18 @@ bool error_object::set_property(symbol name, object_ref value)
 
 /**** helpers ****/
 
-object_ref const &null()
+object_ref box(object_ref const &o)
 {
-    static auto const *o = new object_ref{make_object<null_object>()};
-    return *o;
+    return o.is_object() ? o : make_object<boxed_object>(o);
 }
 
-object_ref const &boolean(bool v)
+object_ref unbox(object *o)
 {
-    static auto const *t = new object_ref{make_object<bool_object>(true)};
-    static auto const *f = new object_ref{make_object<bool_object>(false)};
-    return v ? *t : *f;
-}
-
-object_ref integer(int v)
-{
-    constexpr int low = -128, high = 1024;
-    static auto const *cache = []
-    {
-        auto *c = new std::vector<object_ref>;
-        for (int i = low; i < high; ++i)
-            c->push_back(make_object<int_object>(i));
-        return c;
-    }();
-    if (v >= low && v < high)
-        return (*cache)[static_cast<std::size_t>(v - low)];
-    return make_object<int_object>(v);
-}
-
-object_ref number(long long v)
-{
-    if (v >= INT_MIN && v <= INT_MAX)
-        return integer(static_cast<int>(v));
-    return make_object<long_object>(static_cast<long>(v));
-}
-
-object_ref long_integer(long v)
-{
-    return make_object<long_object>(v);
-}
-
-object_ref real(double v)
-{
-    return make_object<double_object>(v);
+    if (!o)
+        return null();
+    if (auto *b = as<boxed_object>(o))
+        return b->value;
+    return object_ref{o};
 }
 
 object_ref string(std::string v)
@@ -568,13 +613,13 @@ bool is_true(object_ref const &o)
     case object_kind::null:
         return false;
     case object_kind::boolean:
-        return static_cast<bool_object &>(*o).value;
+        return o->as_bool();
     case object_kind::int_:
-        return static_cast<int_object &>(*o).value != 0;
+        return o->as_int() != 0;
     case object_kind::long_:
-        return static_cast<long_object &>(*o).value != 0;
+        return o->as_long() != 0;
     case object_kind::double_:
-        return static_cast<double_object &>(*o).value != 0;
+        return o->as_double() != 0;
     case object_kind::pointer:
         return static_cast<pointer_object &>(*o).address != nullptr;
     default:
@@ -587,17 +632,17 @@ bool to_integer(object_ref const &o, long long &out)
     switch (o->kind())
     {
     case object_kind::int_:
-        out = static_cast<int_object &>(*o).value;
+        out = o->as_int();
         return true;
     case object_kind::long_:
-        out = static_cast<long_object &>(*o).value;
+        out = o->as_long();
         return true;
     case object_kind::boolean:
-        out = static_cast<bool_object &>(*o).value;
+        out = o->as_bool();
         return true;
     case object_kind::double_:
     {
-        double const d = static_cast<double_object &>(*o).value;
+        double const d = o->as_double();
         if (!(d >= -9.3e18 && d <= 9.3e18))
             return false;
         out = d >= 9.223372036854775807e18 ? LLONG_MAX : static_cast<long long>(d);
@@ -610,9 +655,9 @@ bool to_integer(object_ref const &o, long long &out)
 
 bool to_real(object_ref const &o, double &out)
 {
-    if (auto *d = as<double_object>(o))
+    if (o->is(object_kind::double_))
     {
-        out = d->value;
+        out = o->as_double();
         return true;
     }
     long long v;

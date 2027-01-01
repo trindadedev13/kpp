@@ -285,7 +285,7 @@ static object_ref run_call(interpreter &in,
                            ctype_ref target = nullptr)
 {
     auto const info = c.info;
-    std::shared_ptr<obj::struct_object> created;
+    obj::ref<obj::struct_object> created;
     void *ret;
     if (info.kind == glue_info::object && !info.is_reference)
     {
@@ -718,7 +718,7 @@ static object_ref use_field(obj::struct_object &self, std::string const &expr, a
                        expr,
                        layout->name + " &",
                        constructed(self, layout),
-                       self.shared_from_this(),
+                       self.self_ref(),
                        args);
 }
 
@@ -791,7 +791,7 @@ object_ref apply_template(object_ref const &o, std::string const &args)
         return nullptr;
     auto const name = t->fn.name + "<" + args + ">";
     if (t->is_class)
-        return type_for(dynamic_type(t->unit, name))->shared_from_this();
+        return type_for(dynamic_type(t->unit, name))->self_ref();
     return make_template(t->unit, name, false);
 }
 

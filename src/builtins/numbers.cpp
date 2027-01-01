@@ -73,8 +73,8 @@ static object_ref to_integer_object(char const *name, args_t const &args)
             panic("invalid base {}", base);
         return parse_integer(s->value, static_cast<int>(base));
     }
-    if (auto *d = as<obj::double_object>(v))
-        return obj::number(truncate(d->value));
+    if (v->is(object_kind::double_))
+        return obj::number(truncate(v->as_double()));
     if (auto *p = as<obj::pointer_object>(v))
         return obj::long_integer(static_cast<long>(reinterpret_cast<std::intptr_t>(p->address)));
     long long i = 0;

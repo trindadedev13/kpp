@@ -28,16 +28,18 @@ static object *peek(kpp_object const *o)
     return const_cast<object *>(reinterpret_cast<object const *>(o));
 }
 
-static object_ref ref(kpp_object *o)
+/** numbers are only objects for C, see obj::box */
+static object_ref ref(kpp_object const *o)
 {
-    return o ? peek(o)->shared_from_this() : obj::null();
+    return obj::unbox(peek(o));
 }
 
 static kpp_object *give(object_ref const &o)
 {
     interpreter::lock locked{nullptr};
-    o->c_retain();
-    return reinterpret_cast<kpp_object *>(o.get());
+    auto boxed = obj::box(o);
+    boxed.get()->retain();
+    return reinterpret_cast<kpp_object *>(boxed.get());
 }
 
 static args_t make_args(int argc, kpp_object **argv)
@@ -139,14 +141,14 @@ kpp_object *kpp_retain(kpp_object *o)
 {
     interpreter::lock locked{nullptr};
     if (o)
-        peek(o)->c_retain();
+        peek(o)->retain();
     return o;
 }
 void kpp_release(kpp_object *o)
 {
     interpreter::lock locked{nullptr};
     if (o)
-        peek(o)->c_release();
+        peek(o)->release();
 }
 
 kpp_object *kpp_null(void)
@@ -199,12 +201,17 @@ kpp_object *kpp_function(char const *name, kpp_native_fn fn, void *data)
         [fn, data](interpreter &i, object_ref const &self, args_t const &args) -> object_ref
         {
             std::vector<kpp_object *> argv;
+            args_t boxes;
             for (auto const &a : args)
-                argv.push_back(reinterpret_cast<kpp_object *>(a.get()));
+            {
+                boxes.push_back(obj::box(a));
+                argv.push_back(reinterpret_cast<kpp_object *>(boxes.back().get()));
+            }
+            boxes.push_back(self ? obj::box(self) : nullptr);
             auto const old = std::exchange(t_error, std::nullopt);
             i.thrown_by_c = false;
             auto *result = fn(reinterpret_cast<kpp_state *>(&i),
-                              reinterpret_cast<kpp_object *>(self.get()),
+                              reinterpret_cast<kpp_object *>(boxes.back().get()),
                               static_cast<int>(argv.size()),
                               argv.data(),
                               data);
@@ -228,7 +235,7 @@ kpp_object *kpp_throw(kpp_state *k, char const *message)
 
 kpp_kind kpp_kind_of(kpp_object const *o)
 {
-    switch (peek(o)->kind())
+    switch (ref(o)->kind())
     {
     case object_kind::null:
         return KPP_NULL;
@@ -261,25 +268,28 @@ kpp_kind kpp_kind_of(kpp_object const *o)
 }
 int kpp_is_null(kpp_object const *o)
 {
-    return !o || peek(o)->kind() == object_kind::null;
+    return !o || ref(o)->kind() == object_kind::null;
 }
 int kpp_to_bool(kpp_object const *o)
 {
-    return o && obj::is_true(peek(o)->shared_from_this());
+    return o && obj::is_true(ref(o));
 }
 long long kpp_to_int(kpp_object const *o)
 {
-    if (auto *d = obj::as<obj::double_object>(peek(o)))
-        return d->value >= -9223372036854775808.0 && d->value < 9223372036854775808.0
-                   ? static_cast<long long>(d->value)
-                   : 0;
+    auto const value = ref(o);
+    if (value->is(object_kind::double_))
+    {
+        auto const d = value->as_double();
+        return d >= -9223372036854775808.0 && d < 9223372036854775808.0 ? static_cast<long long>(d)
+                                                                        : 0;
+    }
     long long v = 0;
-    return o && obj::to_integer(peek(o)->shared_from_this(), v) ? v : 0;
+    return obj::to_integer(value, v) ? v : 0;
 }
 double kpp_to_double(kpp_object const *o)
 {
     double v = 0;
-    return o && obj::to_real(peek(o)->shared_from_this(), v) ? v : 0;
+    return o && obj::to_real(ref(o), v) ? v : 0;
 }
 char const *kpp_to_string(kpp_object const *o, size_t *len)
 {

@@ -422,7 +422,7 @@ struct patched_vtables
     std::vector<std::unique_ptr<closure>> closures;
 };
 
-static std::shared_ptr<object> find_instance(interpreter &in, void *this_ptr, std::size_t offset)
+static object_ref find_instance(interpreter &in, void *this_ptr, std::size_t offset)
 {
     auto it = in.by_address.find(static_cast<std::byte *>(this_ptr) - offset);
     return it == in.by_address.end() ? nullptr : it->second.lock();
@@ -528,7 +528,7 @@ void install_vtable(interpreter &in, obj::struct_object &self)
         native = native->base;
     if (!native || native == type)
         return;
-    in.by_address[self.data] = self.weak_from_this();
+    in.by_address[self.data] = self.self_ref();
     if (!native->layout->cls->has_vptr)
         return;
 

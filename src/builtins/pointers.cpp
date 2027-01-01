@@ -48,7 +48,7 @@ static object_ref allocate(ffi::ctype_ref const &type, std::size_t count)
     auto memory = std::make_shared<obj::buffer>(type->size * count);
     auto *address = memory->storage.data();
     /** the memory lives as long as the pointer, or any view of it */
-    return obj::make_object<obj::pointer_object>(address, type, object_ref{memory, nullptr});
+    return obj::make_object<obj::pointer_object>(address, type, obj::make_object<obj::owner_object>(memory));
 }
 
 static std::size_t count_arg(char const *name, object_ref const &v)

@@ -762,7 +762,7 @@ bool id_object::set_property(symbol name, object_ref value)
     setter[3] = static_cast<char>(std::toupper(static_cast<unsigned char>(setter[3])));
     if (!find_method(runtime::get().object_getClass(id), setter, 1))
         return false;
-    call_method(interpreter::current(), type(), shared_from_this(), setter, {value});
+    call_method(interpreter::current(), type(), self_ref(), setter, {value});
     return true;
 }
 
@@ -798,7 +798,7 @@ object_ref from_c(void *id, bool selector, bool owned)
 
     auto *cls = rt.object_getClass(id);
     if (rt.class_isMetaClass(cls))
-        return type_of_class(id)->shared_from_this();
+        return type_of_class(id)->self_ref();
 
     auto &in = interpreter::current();
     if (auto it = in.by_address.find(id); it != in.by_address.end())
@@ -817,7 +817,7 @@ object_ref from_c(void *id, bool selector, bool owned)
         o->slots = std::move(it->second);
         parked_slots().erase(it);
     }
-    in.by_address[id] = o;
+    in.by_address[id] = object_ref{o};
     return o;
 }
 
@@ -959,7 +959,7 @@ struct block_owner : object
 
 object_ref make_block(object_ref const &fn, std::shared_ptr<signature> sig)
 {
-    auto owner = std::make_shared<block_owner>();
+    auto owner = obj::make_object<block_owner>();
     auto full = std::make_shared<signature>(*sig);
     full->params.insert(full->params.begin(), builtin("pointer")); // the block itself
 

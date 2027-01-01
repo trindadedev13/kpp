@@ -184,7 +184,7 @@ object_ref interpreter::bind_declarations(ffi::declarations const &decls,
         if (t.type->is_struct() && !t.type->is_std_string)
         {
             auto *type = ffi::type_for(t.type);
-            define(t.scope, t.name, type->shared_from_this());
+            define(t.scope, t.name, type->self_ref());
             if (t.scope.empty())
                 define_type(t.name, type);
         }
@@ -260,7 +260,7 @@ object_ref interpreter::bind_declarations(ffi::declarations const &decls,
         if (d.type == kind::class_)
         {
             auto *type = ffi::type_for(ffi::dynamic_type(decls.unit, full));
-            define(d.scope, d.name, type->shared_from_this());
+            define(d.scope, d.name, type->self_ref());
         }
         else
             define(d.scope,
@@ -464,7 +464,7 @@ void interpreter::visit(ast::directive_expr const &expr)
         if (args.values[1])
             ffi::library::load(directive_text(*args.values[1]), library_dirs());
         m_state.pos = &expr.pos;
-        m_result = objc::find_class(name)->shared_from_this();
+        m_result = objc::find_class(name)->self_ref();
     }
 }
 

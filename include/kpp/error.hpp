@@ -12,10 +12,10 @@
 #include <utility>
 #include <vector>
 
+#include "kpp/value.hpp"
+
 namespace kpp
 {
-
-struct object;
 
 /** Where something is in the source code. `file` is interned, so it never dangles */
 struct source_pos
@@ -44,7 +44,7 @@ struct script_error : std::runtime_error
     }
 
     /** `throw value`: any object can be thrown */
-    script_error(std::string const &message, std::shared_ptr<object> value_)
+    script_error(std::string const &message, object_ref value_)
         : script_error{message}
     {
         value = std::move(value_);
@@ -59,7 +59,7 @@ struct script_error : std::runtime_error
         return out;
     }
 
-    std::shared_ptr<object> value;
+    object_ref value;
     std::vector<std::string> trace;
 
     /** set by the interpreter, so every error knows where it happened */

@@ -81,8 +81,11 @@ static std::string format(interpreter &in, std::string const &text, args_t const
             try
             {
                 long long n = 0;
-                if (auto *d = as<obj::double_object>(v))
-                    out += std::vformat(spec, std::make_format_args(d->value));
+                if (v->is(object_kind::double_))
+                {
+                    auto const d = v->as_double();
+                    out += std::vformat(spec, std::make_format_args(d));
+                }
                 else if (v->kind() != object_kind::boolean && obj::to_integer(v, n))
                 {
                     /** {:.2f} with an integer */

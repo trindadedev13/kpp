@@ -88,7 +88,7 @@ void register_objects()
         0,
         [](interpreter &, object_ref const &self, args_t const &)
         {
-            return self->type()->shared_from_this();
+            return self->type()->self_ref();
         });
     def("to_str",
         0,
@@ -189,7 +189,7 @@ void register_objects()
                                      {
                                          check_args("get_base", args, 0, 0);
                                          auto *base = self_as<obj::type_object>(self).base;
-                                         return base ? base->shared_from_this() : obj::null();
+                                         return base ? base->self_ref() : obj::null();
                                      });
     obj::types().boolean->convert = [](interpreter &, object_ref const &, args_t const &args)
     {

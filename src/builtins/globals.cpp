@@ -66,7 +66,7 @@ void register_globals(interpreter &in)
                        [](interpreter &, object_ref const &, args_t const &args)
                        {
                            check_args("type_of", args, 1, 1);
-                           return args[0]->type()->shared_from_this();
+                           return args[0]->type()->self_ref();
                        });
     in.define_function("chr",
                        [](interpreter &, object_ref const &, args_t const &args)

@@ -3,10 +3,11 @@
  * Copyright (C) 2026 Aquiles Trindade
  */
 /*
- * Every value of the language is an object, always handled by an object_ref.
+ * The objects of the language. They're always handled by an object_ref, see value.hpp.
  */
 #pragma once
 
+#include <climits>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -23,51 +24,20 @@
 #include "kpp/ffi/abi.hpp"
 #include "kpp/ffi/ctype.hpp"
 #include "kpp/symbol.hpp"
+#include "kpp/value.hpp"
 
 namespace kpp
 {
 
-struct object;
 struct interpreter;
-using object_ref = std::shared_ptr<object>;
-using args_t = std::vector<object_ref>;
 
 namespace obj
 {
-struct type_object;
 struct module_object;
 } // namespace obj
 
-/** what the object is in C++, checked instead of using dynamic_cast */
-enum class object_kind : std::uint8_t
+struct object : object_base
 {
-    null,
-    boolean,
-    int_,
-    long_,
-    double_,
-    string,
-    array,
-    map,
-    block,
-    function,
-    method,
-    type,
-    module,
-    struct_,
-    pointer,
-    reference,
-    error,
-    c_variable,
-    objc,
-};
-
-struct object : public std::enable_shared_from_this<object>
-{
-    virtual ~object() = default;
-    object(object const &) = delete;
-    object &operator=(object const &) = delete;
-
     object_kind kind() const
     {
         return m_kind;
@@ -75,6 +45,10 @@ struct object : public std::enable_shared_from_this<object>
     obj::type_object *type() const
     {
         return m_type;
+    }
+    object_ref self_ref()
+    {
+        return object_ref{this};
     }
 
     /** simple conversion, that doesn't run any code of the language.
@@ -95,10 +69,6 @@ struct object : public std::enable_shared_from_this<object>
     std::unique_ptr<symbol_map<object_ref>> slots;
     void define_slot(symbol name, object_ref value);
 
-    /** references held by C code, see kpp.h */
-    void c_retain();
-    void c_release();
-
     void set_type(obj::type_object *type)
     {
         m_type = type;
@@ -113,10 +83,24 @@ protected:
 
 private:
     obj::type_object *m_type;
-    object_ref m_c_self;
-    std::uint32_t m_c_refs = 0;
     object_kind m_kind;
 };
+
+inline object_ref::object_ref(object *o)
+    : m_data{.object = o},
+      m_kind{o ? o->kind() : object_kind::none}
+{
+    if (o)
+        o->retain();
+}
+inline object *object_ref::get() const
+{
+    return is_object() ? static_cast<object *>(m_data.object) : nullptr;
+}
+inline object &object_ref::operator*() const
+{
+    return *static_cast<object *>(m_data.object);
+}
 
 /** Variables of a block, function or module. The parent is where the code was written, not where
  *  it was called from. */
@@ -169,10 +153,54 @@ struct function
 namespace obj
 {
 
-template <std::derived_from<object> T, typename... Args>
-std::shared_ptr<T> make_object(Args &&...args)
+/** a reference to an object whose type is known */
+template <std::derived_from<object> T>
+struct ref
 {
-    return std::make_shared<T>(std::forward<Args>(args)...);
+    ref() = default;
+    ref(std::nullptr_t)
+    {
+    }
+    explicit ref(T *o)
+        : m_ref{o}
+    {
+    }
+    T *get() const
+    {
+        return static_cast<T *>(m_ref.get());
+    }
+    T *operator->() const
+    {
+        return get();
+    }
+    T &operator*() const
+    {
+        return *get();
+    }
+    explicit operator bool() const
+    {
+        return static_cast<bool>(m_ref);
+    }
+    operator object_ref() const &
+    {
+        return m_ref;
+    }
+    operator object_ref() &&
+    {
+        return std::move(m_ref);
+    }
+
+private:
+    object_ref m_ref;
+};
+
+template <std::derived_from<object> T, typename... Args>
+ref<T> make_object(Args &&...args)
+{
+    auto *o = new T(std::forward<Args>(args)...);
+    ref<T> out{o};
+    o->release(); // the one it was created with
+    return out;
 }
 
 /** the object as a T, or nullptr if it isn't one */
@@ -183,6 +211,11 @@ T *as(object *o)
 }
 template <std::derived_from<object> T>
 T *as(object_ref const &o)
+{
+    return o.kind() == T::object_kind_value ? static_cast<T *>(o.get()) : nullptr;
+}
+template <std::derived_from<object> T, std::derived_from<object> U>
+T *as(ref<U> const &o)
 {
     return as<T>(o.get());
 }
@@ -256,76 +289,6 @@ builtin_types &types();
 
 /** types live forever: objects only have a plain pointer to them */
 type_object *make_type(std::string name, type_object *base);
-
-struct null_object : object
-{
-    static constexpr auto object_kind_value = object_kind::null;
-    null_object()
-        : object{object_kind_value, types().null}
-    {
-    }
-    std::string repr() const override
-    {
-        return "null";
-    }
-};
-
-struct bool_object : object
-{
-    static constexpr auto object_kind_value = object_kind::boolean;
-    explicit bool_object(bool v)
-        : object{object_kind_value, types().boolean},
-          value{v}
-    {
-    }
-    std::string repr() const override
-    {
-        return value ? "true" : "false";
-    }
-    bool value;
-};
-
-struct int_object : object
-{
-    static constexpr auto object_kind_value = object_kind::int_;
-    explicit int_object(int v)
-        : object{object_kind_value, types().int_},
-          value{v}
-    {
-    }
-    std::string repr() const override
-    {
-        return std::to_string(value);
-    }
-    int value;
-};
-
-struct long_object : object
-{
-    static constexpr auto object_kind_value = object_kind::long_;
-    explicit long_object(long v)
-        : object{object_kind_value, types().long_},
-          value{v}
-    {
-    }
-    std::string repr() const override
-    {
-        return std::to_string(value);
-    }
-    long value;
-};
-
-struct double_object : object
-{
-    static constexpr auto object_kind_value = object_kind::double_;
-    explicit double_object(double v)
-        : object{object_kind_value, types().double_},
-          value{v}
-    {
-    }
-    std::string repr() const override;
-    double value;
-};
 
 struct string_object : object
 {
@@ -510,6 +473,18 @@ struct pointer_object : object
     std::map<std::size_t, std::shared_ptr<void>> keep_alive;
 };
 
+/** the owner of a pointer, when it isn't an object of the language */
+struct owner_object : object
+{
+    static constexpr auto object_kind_value = object_kind::owner;
+    explicit owner_object(std::shared_ptr<void> what_)
+        : object{object_kind_value, types().object},
+          what{std::move(what_)}
+    {
+    }
+    std::shared_ptr<void> what;
+};
+
 /** memory allocated by pointer::alloc */
 struct buffer
 {
@@ -575,13 +550,49 @@ struct c_variable_object : object
     std::shared_ptr<void> keep_alive;
 };
 
-object_ref const &null();
-object_ref const &boolean(bool v);
-object_ref integer(int v);
+/** A value that C can keep as a pointer: the ones without an object receive one */
+struct boxed_object : object
+{
+    static constexpr auto object_kind_value = object_kind::boxed;
+    explicit boxed_object(object_ref v)
+        : object{object_kind_value, v.type()},
+          value{std::move(v)}
+    {
+    }
+    object_ref value;
+};
+object_ref box(object_ref const &o);
+/** the value of what `box` has returned, or of any object. Null without one */
+object_ref unbox(object *o);
+
+inline object_ref null()
+{
+    return object_ref::null();
+}
+inline object_ref boolean(bool v)
+{
+    return object_ref::boolean(v);
+}
+inline object_ref integer(int v)
+{
+    return object_ref::integer(v);
+}
+inline object_ref long_integer(long v)
+{
+    return object_ref::long_integer(v);
+}
 /** int when it fits, long otherwise */
-object_ref number(long long v);
-object_ref long_integer(long v);
-object_ref real(double v);
+inline object_ref number(long long v)
+{
+    return v >= INT_MIN && v <= INT_MAX ? integer(static_cast<int>(v))
+                                        : long_integer(static_cast<long>(v));
+}
+inline object_ref real(double v)
+{
+    return object_ref::real(v);
+}
+/** how a double is shown, different from an int: 1.0 */
+std::string format_real(double v);
 object_ref string(std::string v);
 object_ref array(args_t v = {});
 object_ref native_function(std::string name, native_fn fn, bool is_static = false);

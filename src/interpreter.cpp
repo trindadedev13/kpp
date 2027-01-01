@@ -55,6 +55,14 @@ struct runtime_lock
                      {
                          return count == 0;
                      });
+        /** from now on, references need atomic operations */
+        if (!object_base::has_threads && first != me)
+        {
+            if (first == std::thread::id{})
+                first = me;
+            else
+                object_base::has_threads = true;
+        }
         owner = me;
         count = depth;
     }
@@ -77,6 +85,7 @@ struct runtime_lock
     std::mutex mutex;
     std::condition_variable waiting;
     std::thread::id owner;
+    std::thread::id first;
     unsigned count = 0;
     interpreter *current = nullptr;
 };
@@ -382,7 +391,7 @@ std::optional<std::string> interpreter::find_module(std::string const &importer,
     return {};
 }
 
-object_ref interpreter::run_module(std::shared_ptr<obj::module_object> const &module,
+object_ref interpreter::run_module(obj::ref<obj::module_object> const &module,
                                    std::string const &source)
 {
     module->loading = true;
@@ -571,7 +580,7 @@ object_ref interpreter::call_written(function const &fn, object_ref const &self,
     {
         static symbol const super_self{"<super self>"}, super_type{"<super type>"};
         env->values.set(super_self, self);
-        env->values.set(super_type, fn.owner->shared_from_this());
+        env->values.set(super_type, fn.owner->self_ref());
     }
 
     m_state.frames.push_back({&fn.name, m_state.pos});
@@ -827,10 +836,10 @@ object_ref interpreter::resolve(symbol name)
     if (auto *v = m_state.scope->find(name))
         return *v;
     if (auto it = m_types.find(name.str()); it != m_types.end())
-        return it->second->shared_from_this();
+        return it->second->self_ref();
     auto const &builtin = obj::types().by_name;
     if (auto it = builtin.find(name.str()); it != builtin.end())
-        return it->second->shared_from_this();
+        return it->second->self_ref();
     return nullptr;
 }
 
@@ -1369,7 +1378,9 @@ bool interpreter::equals(object_ref const &a, object_ref const &b)
                 return p->address;
             if (s && s->data)
                 return s->data;
-            return o->kind() == object_kind::null ? nullptr : static_cast<void const *>(o.get());
+            if (o->kind() == object_kind::null)
+                return nullptr;
+            return o->is_object() ? static_cast<void const *>(o.get()) : &o;
         };
         return address(a) == address(b);
     }
@@ -1583,7 +1594,7 @@ void interpreter::visit(ast::unary_expr const &expr)
     case kind::negate:
         if (is_number(v))
             m_result = v->kind() == object_kind::double_
-                           ? obj::real(-static_cast<obj::double_object &>(*v).value)
+                           ? obj::real(-v->as_double())
                            : arithmetic(op::sub, obj::integer(0), v);
         else
             m_result = call_method(v, "negate", {});
@@ -1920,7 +1931,7 @@ void interpreter::init_fields(object_ref const &ins, obj::type_object *type)
                 ins->set_property(f.name, eval(*f.default_value));
         }
         else
-            ins->define_slot(f.name, f.default_value ? eval(*f.default_value) : obj::null());
+            (*ins).define_slot(f.name, f.default_value ? eval(*f.default_value) : obj::null());
     }
 }
 
@@ -1934,7 +1945,7 @@ object_ref interpreter::instantiate(obj::type_object *type, args_t args)
         if (t != type && is_dynamic_class(t))
             break;
         else if (t->convert && !t->allocate)
-            return t->convert(*this, type->shared_from_this(), args);
+            return t->convert(*this, type->self_ref(), args);
 
     bool const is_objc = objc::native_base(type) != nullptr;
     auto ins = is_objc ? objc::allocate(type) : construct(type);
@@ -2021,7 +2032,7 @@ void interpreter::visit(ast::struct_expr const &expr)
     auto it = builtin.find(name);
     bool const extends = it != builtin.end() && !expr.base && !expr.is_extern;
     auto *type = extends ? it->second : obj::make_type(name, base);
-    auto self = type->shared_from_this();
+    auto self = type->self_ref();
     if (!extends)
     {
         type->env = m_state.scope;
@@ -2139,9 +2150,9 @@ void interpreter::visit(ast::struct_expr const &expr)
 void interpreter::visit(ast::namespace_expr const &expr)
 {
     /** opening it again adds more things */
-    std::shared_ptr<obj::module_object> module;
+    obj::ref<obj::module_object> module;
     if (auto *v = m_state.scope->values.find(expr.name); v && as<obj::module_object>(*v))
-        module = std::static_pointer_cast<obj::module_object>(*v);
+        module = obj::ref{as<obj::module_object>(*v)};
     else
     {
         module = obj::make_object<obj::module_object>(expr.name.str(), m_state.scope);

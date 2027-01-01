@@ -128,7 +128,7 @@ struct interpreter final : private ast::expr_visitor
     void check_pending_error();
 
     /** C addresses that belong to an object: instances of C++ and Objective-C subclasses */
-    std::unordered_map<void *, std::weak_ptr<object>> by_address;
+    std::unordered_map<void *, weak_ref> by_address;
 
     /** kpp_throw was called by the native function that is running */
     bool thrown_by_c = false;
@@ -174,8 +174,8 @@ private:
     object_ref m_result;
 
     scope_ref m_builtins;
-    std::shared_ptr<obj::module_object> m_main;
-    std::unordered_map<std::string, std::shared_ptr<obj::module_object>> m_modules;
+    obj::ref<obj::module_object> m_main;
+    std::unordered_map<std::string, obj::ref<obj::module_object>> m_modules;
     std::vector<std::unique_ptr<ast::program>> m_programs;
     std::unordered_map<std::string, obj::type_object *> m_types;
     std::vector<object const *> m_printing;
@@ -203,7 +203,7 @@ private:
     object_ref make_reference(ast::expr const &target);
     bool dispatch_call(object_ref const &o, symbol name, args_t &args, object_ref &result);
 
-    object_ref run_module(std::shared_ptr<obj::module_object> const &module, std::string const &source);
+    object_ref run_module(obj::ref<obj::module_object> const &module, std::string const &source);
     object_ref import_module(std::string const &name);
     std::vector<std::filesystem::path> library_dirs() const;
     object_ref bind_declarations(ffi::declarations const &decls,
