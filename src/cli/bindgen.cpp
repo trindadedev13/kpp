@@ -153,7 +153,7 @@ int command_bindgen(arguments const &args)
     interpreter in;
     auto decls = ffi::read_header(header, flags, {std::filesystem::current_path()});
     for (auto const &f : decls.functions)
-        if (!f.scope.empty() || f.fn.symbol != f.fn.name)
+        if (!f.scope.empty() || f.fn.symbol.starts_with("_Z"))
             panic("bindgen only works with C. For C++ use @cinclude(\"{}\") or @cppdef", header);
 
     std::set<std::string> words;
@@ -177,11 +177,15 @@ int command_bindgen(arguments const &args)
                 names += std::format("let {0} = c::{0}\n", t.name);
         }
     for (auto const &f : decls.functions)
-        if (wanted(f.fn.name) && seen.insert(f.fn.name).second)
+        /** the static ones aren't in the library */
+        if (!f.fn.is_local && wanted(f.fn.name) && seen.insert(f.fn.name).second)
         {
             auto const type = ffi::function_type(*f.fn.sig);
             structs.need(*type, false);
-            functions += type->declare(f.fn.name) + ";\n";
+            functions += type->declare(f.fn.name);
+            if (f.fn.symbol != f.fn.name)
+                functions += std::format(" __asm__(\"{}\")", f.fn.symbol);
+            functions += ";\n";
             names += std::format("let {0} = c::{0}\n", f.fn.name);
         }
     std::string variables;

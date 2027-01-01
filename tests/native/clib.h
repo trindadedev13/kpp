@@ -3,8 +3,12 @@
  * Copyright (C) 2026 Aquiles Trindade
  */
 #pragma once
+#include <math.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C"
@@ -86,12 +90,16 @@ void opaque_free(opaque *o);
 void store_callback(int (*fn)(int));
 int run_callback(int v);
 
-#ifdef __cplusplus
-}
 /* only in the header */
 static inline int clib_square(int v)
 {
     return v * v;
 }
+static inline _Bool clib_is_far(point const *restrict p)
+{
+    return sqrt((double)(p->x * p->x + p->y * p->y)) > 10;
+}
 
+#ifdef __cplusplus
+}
 #endif

@@ -75,5 +75,6 @@ if command -v cc > /dev/null; then
     "$kpp" check clib.kpp || fail bindgen
     grep -q 'let COLOR_BLUE = 6' clib.kpp || fail "bindgen constants"
     grep -q 'let point_add = c::point_add' clib.kpp || fail "bindgen functions"
+    ! grep -q 'clib_square' clib.kpp || fail "bindgen static functions"
 fi
 echo "cli ok"

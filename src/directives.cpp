@@ -386,7 +386,12 @@ static ffi::declarations read_code(std::string const &code,
     auto const macros = preprocess({"-dM"});
 
     auto unit = std::make_shared<ffi::cpp_unit>();
-    unit->code = cpp ? code + "\n" : "extern \"C\" {\n" + code + "\n}\n";
+    if (cpp)
+        unit->code = code + "\n";
+    else
+        /** these words only exist in C */
+        unit->code = "#define _Bool bool\n#define restrict __restrict\nextern \"C\" {\n" + code +
+                     "\n}\n#undef restrict\n";
     /** the glue is always C++ */
     if (!cpp)
         std::erase_if(flags, is_standard);
