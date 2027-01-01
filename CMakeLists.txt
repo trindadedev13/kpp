@@ -32,6 +32,7 @@ set(KPP_SOURCES
     src/compiler.cpp
     src/directives.cpp
     src/ffi/abi.cpp
+    src/ffi/bindings.cpp
     src/ffi/ctype.cpp
     src/ffi/decls.cpp
     src/ffi/library.cpp
