@@ -130,6 +130,10 @@ work all(first, ...others)
   others.size()
 end
 
+work hello // without parameters, the parentheses are optional
+  println("hello")
+end
+
 let twice = work(x) x * 2 end
 println([1, 2, 3].map(twice))
 ```
@@ -209,6 +213,8 @@ namespace geometry
   let scale = 2
 end
 println(geometry::scale)
+
+let inner = @import("lib/shapes").geometry // only one namespace of the module
 ```
 
 They're searched in the folder of the file, the current one, `-I`, `KPP_PATH`, and where `kpp` was installed.

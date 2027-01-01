@@ -8,6 +8,11 @@ a::b::value = 2
 let b = @import("modules/b")
 assert_eq(b::value, 2)
 
+// just one namespace of the module
+let space = @import("modules/a").space
+assert_eq(space.twice(4), 8)
+assert_eq(space::twice(4), 8)
+
 // types are found everywhere
 assert_eq(from_module::new().x, 7)
 

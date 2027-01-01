@@ -120,3 +120,31 @@ assert_eq(eval_error("if 1 foo\nend"), "expected a line break after the conditio
 assert_eq(eval_error("work a()\n  1\n"), "expected 'end' to close the block opened at line 1")
 assert_eq(eval_error("work a()\n  1\n}"),
           "the block opened at line 1 must be closed with 'end', not '}'")
+
+// the parentheses are optional without parameters
+work no_params
+  5
+end
+assert_eq(no_params(), 5)
+work typed -> int
+  6
+end
+assert_eq(typed(), 6)
+work empty end
+assert_eq(empty(), null)
+work braces { 8 }
+assert_eq(braces(), 8)
+let anonymous = work
+  no_params() + 2
+end
+assert_eq(anonymous(), 7)
+struct no_parens
+  work a
+    (1 + 2) * 3
+  end
+  work b -> int
+    4
+  end
+end
+assert_eq(no_parens::a(), 9)
+assert_eq(no_parens::b(), 4)

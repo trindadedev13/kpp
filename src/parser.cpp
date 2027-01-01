@@ -678,14 +678,19 @@ parser::expr_ptr parser::parse_function()
     advance(); // work
 
     std::string name;
-    if (check(tk::identifier) || check(tk::keyword))
+    bool const same_line = !current().starts_statement();
+    if (same_line && (check(tk::identifier) || (check(tk::keyword) && !is_keyword("end") &&
+                                                !current().is_block_start())))
     {
         name = advance().get_value();
         m_declarations++;
     }
 
     bool const outer_super = std::exchange(m_uses_super, false);
-    auto params = parse_params();
+    /** the parentheses are optional without parameters */
+    bool const no_params = current().starts_statement() || current().is_block_start() ||
+                           current().is_block_end() || check(tk::arrow);
+    auto params = no_params ? decltype(parse_params()){} : parse_params();
     ast::type_annotation ret_type;
     if (accept(tk::arrow))
         ret_type = parse_type();
