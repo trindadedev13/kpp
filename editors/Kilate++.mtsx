@@ -22,8 +22,9 @@
 
         {
             match: keywordsToRegex(
-                "work do end return false true null let"
-                "struct namespace if while else"
+                "work do end then return false true null let"
+                "struct union namespace if while else elsif for in"
+                "break continue try catch throw super"
             ),
             0: "keyword"
         }

@@ -1,0 +1,46 @@
+work message(fn) {
+  try { fn() } catch (e) { return string(e) }
+  return null
+}
+assert_eq(message(work() { throw "text" }), "text")
+assert_eq(message(work() { 1 / 0 }), "division by zero")
+assert_eq(message(work() { undefined_name }), "undefined object or type undefined_name")
+assert_eq(message(work() { [1][5] }), "index out of bounds: 5, the size is 1")
+assert_eq(message(work() { null.foo }), "neither property nor method found for name foo in null")
+assert_eq(message(work() { message() }), "message expects 1 argument, got 0")
+
+// the thrown value isn't changed
+try { throw ["code": 5] } catch (e) { assert_eq(e["code"], 5) }
+
+struct http_error : error
+  let status = 0
+  work initialize(self, status)
+    super("status " + status)
+    self.status = status
+  end
+end
+try
+  throw http_error::new(404)
+catch (e)
+  assert_eq(e.status, 404)
+  assert_eq(e.message, "status 404")
+  assert(e.is_a(error))
+end
+
+// runtime errors have a trace
+try { [1].get("x") } catch (e) {
+  assert(e.get_trace().size() > 0)
+  assert(e.is_a(error))
+}
+
+// try is an expression
+assert_eq(try { int("x") } catch { -1 }, -1)
+
+// recursion without end doesn't crash
+work forever(n) { forever(n + 1) + 1 }
+assert(message(work() { forever(0) }).starts_with("stack overflow"))
+
+// return, break and continue leave a try
+work leave() { try { return 1 } catch { 2 }  return 3 }
+assert_eq(leave(), 1)
+for (i in 0..3) { try { break } catch { } }

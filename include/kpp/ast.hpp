@@ -1,44 +1,26 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #pragma once
 
-#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <format>
+#include <initializer_list>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace kpp
+#include "kpp/error.hpp"
+#include "kpp/symbol.hpp"
+
+namespace kpp::ast
 {
 
-/** from function.hpp */
-struct function;
-
-namespace ast
-{
-
-/** ahhh forward decls ☠️ */
 template <typename T>
 struct literal_expr;
 
@@ -47,27 +29,37 @@ struct function_expr;
 struct call_expr;
 struct var_decl_expr;
 struct return_expr;
+struct loop_control_expr;
 struct binary_expr;
+struct logical_expr;
 struct assignment_expr;
 struct identifier_expr;
 struct member_access_expr;
 struct namespace_access_expr;
-struct aggregate_expr;
-struct struct_aggregate_expr;
+struct namespace_expr;
+struct struct_expr;
 struct conditional_expr;
+struct for_expr;
+struct try_expr;
+struct throw_expr;
+struct super_expr;
 struct unary_expr;
+struct range_expr;
 struct array_expr;
+struct map_expr;
 struct index_access_expr;
-
-struct extern_function_directive_expr;
-struct import_directive_expr;
-struct extern_struct_directive_expr;
+struct template_expr;
+struct directive_expr;
 
 struct expr_visitor
 {
+    virtual ~expr_visitor() = default;
+
     /** literals */
     virtual void visit(literal_expr<std::string> const &) = 0;
     virtual void visit(literal_expr<int> const &) = 0;
+    virtual void visit(literal_expr<long> const &) = 0;
+    virtual void visit(literal_expr<double> const &) = 0;
     virtual void visit(literal_expr<bool> const &) = 0;
     virtual void visit(literal_expr<std::nullptr_t> const &) = 0;
 
@@ -76,54 +68,90 @@ struct expr_visitor
     virtual void visit(call_expr const &) = 0;
     virtual void visit(var_decl_expr const &) = 0;
     virtual void visit(return_expr const &) = 0;
+    virtual void visit(loop_control_expr const &) = 0;
     virtual void visit(binary_expr const &) = 0;
+    virtual void visit(logical_expr const &) = 0;
     virtual void visit(assignment_expr const &) = 0;
     virtual void visit(identifier_expr const &) = 0;
     virtual void visit(member_access_expr const &) = 0;
     virtual void visit(namespace_access_expr const &) = 0;
-    virtual void visit(aggregate_expr const &) = 0;
-    virtual void visit(struct_aggregate_expr const &) = 0;
+    virtual void visit(namespace_expr const &) = 0;
+    virtual void visit(struct_expr const &) = 0;
     virtual void visit(conditional_expr const &) = 0;
+    virtual void visit(for_expr const &) = 0;
+    virtual void visit(try_expr const &) = 0;
+    virtual void visit(throw_expr const &) = 0;
+    virtual void visit(super_expr const &) = 0;
     virtual void visit(unary_expr const &) = 0;
+    virtual void visit(range_expr const &) = 0;
     virtual void visit(array_expr const &) = 0;
+    virtual void visit(map_expr const &) = 0;
     virtual void visit(index_access_expr const &) = 0;
-
-    virtual void visit(extern_function_directive_expr const &) = 0;
-    virtual void visit(import_directive_expr const &) = 0;
-    virtual void visit(extern_struct_directive_expr const &) = 0;
+    virtual void visit(template_expr const &) = 0;
+    virtual void visit(directive_expr const &) = 0;
 };
 
 struct expr
 {
     virtual ~expr() = default;
     virtual void accept(expr_visitor &) const = 0;
-    virtual void print_tree(std::string &, const std::string &, bool) const = 0;
+    virtual void print_tree(std::string &, std::string const &, bool) const = 0;
+    /** some of them may be null */
+    virtual std::vector<expr const *> nodes() const = 0;
+
+    source_pos pos;
 };
 
 template <typename T>
     requires std::derived_from<T, expr>
 using expr_ref = std::unique_ptr<T>;
 
+using exprs = std::vector<expr_ref<expr>>;
+
 template <std::derived_from<expr> Type, typename... Args>
-expr_ref<Type> make_expr(Args &&...args)
+expr_ref<Type> make_expr(source_pos pos, Args &&...args)
 {
-    return std::make_unique<Type>(std::forward<Args>(args)...);
+    auto e = std::make_unique<Type>(std::forward<Args>(args)...);
+    e->pos = pos;
+    return e;
 }
 
-inline void append_tree_prefix(std::string &out, const std::string &prefix, bool is_last)
+/** prints `label` and its children below it; null children are skipped */
+void print_node(std::string &out,
+                std::string const &prefix,
+                bool is_last,
+                std::string const &label,
+                std::vector<expr const *> const &children = {});
+
+/** Implements accept and print_tree. Nodes only describe themselves with label() and children() */
+template <typename Self>
+struct node : expr
 {
-    out += prefix;
-    out += is_last ? "└── " : "├── ";
-}
+    void accept(expr_visitor &visitor) const override
+    {
+        visitor.visit(static_cast<Self const &>(*this));
+    }
+
+    void print_tree(std::string &out, std::string const &prefix, bool is_last) const override
+    {
+        auto &self = static_cast<Self const &>(*this);
+        print_node(out, prefix, is_last, self.label(), self.children());
+    }
+
+    std::vector<expr const *> nodes() const override
+    {
+        return static_cast<Self const &>(*this).children();
+    }
+};
 
 /** Represents a literal value
  *  For example:
  *    "Hello, World!" as std::string,
- *    10 as int,
+ *    10 as int, 10000000000 (or 10L) as long, 1.5 as double
  *    true (or false) as bool
  */
 template <typename T>
-struct literal_expr : expr
+struct literal_expr : node<literal_expr<T>>
 {
     T val;
 
@@ -132,202 +160,152 @@ struct literal_expr : expr
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        if constexpr (std::same_as<T, std::nullptr_t>)
+            return "null";
+        else if constexpr (std::same_as<T, std::string>)
+            return "string " + val;
+        else if constexpr (std::same_as<T, bool>)
+            return std::format("bool {}", val);
+        else if constexpr (std::same_as<T, int>)
+            return std::format("int {}", val);
+        else if constexpr (std::same_as<T, long>)
+            return std::format("long {}", val);
+        else
+            return std::format("double {}", val);
     }
-
-    void print_tree(std::string &, const std::string &, bool) const override;
+    std::vector<expr const *> children() const
+    {
+        return {};
+    }
 };
 
-template <>
-inline void literal_expr<std::string>::print_tree(std::string &out,
-                                                  const std::string &prefix,
-                                                  bool is_last) const
+/** Represents a Block in the code, `{ ... }` or `do ... end` */
+struct block_expr : node<block_expr>
 {
-    append_tree_prefix(out, prefix, is_last);
+    exprs body;
+    /** false when nothing is declared inside, so no scope has to be created to run it */
+    bool needs_scope;
 
-    out += std::format("string {}\n", val);
-}
-
-template <>
-inline void
-literal_expr<int>::print_tree(std::string &out, const std::string &prefix, bool is_last) const
-{
-    append_tree_prefix(out, prefix, is_last);
-
-    out += std::format("int {}\n", val);
-}
-
-template <>
-inline void
-literal_expr<bool>::print_tree(std::string &out, const std::string &prefix, bool is_last) const
-{
-    append_tree_prefix(out, prefix, is_last);
-
-    out += std::format("bool {}\n", val);
-}
-
-template <>
-inline void literal_expr<std::nullptr_t>::print_tree(std::string &out,
-                                                     const std::string &prefix,
-                                                     bool is_last) const
-{
-    append_tree_prefix(out, prefix, is_last);
-
-    out += std::format("null\n");
-}
-
-/** Represents a Block in the code
- *  Blocks are denominated by braces.
- *  For example:
- *    {
- *      # code here
- *    }
- */
-struct block_expr : expr
-{
-    std::vector<expr_ref<expr>> body;
-
-    block_expr(std::vector<expr_ref<expr>> body_)
-        : body{std::move(body_)}
+    block_expr(exprs body_, bool needs_scope_)
+        : body{std::move(body_)},
+          needs_scope{needs_scope_}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "block";
     }
+    std::vector<expr const *> children() const;
+};
 
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+/** A type written in the source, `let x: uchar`, `work f(a: int*) -> Vec2`.
+ *  In the language itself types are only informative, but C needs them.
+ *  It can also be a block that returns the type's name. */
+struct type_annotation
+{
+    std::string text;
+    expr_ref<expr> computed;
+
+    explicit operator bool() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("block \n");
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        for (auto i{0}; i < body.size(); ++i)
-        {
-            body[i]->print_tree(out, child_prefix, i == body.size() - 1);
-        }
+        return !text.empty() || computed;
     }
+};
+
+struct param
+{
+    symbol name;
+    type_annotation type;
+    expr_ref<expr> default_value;
+    /** `...rest`, takes all the remaining arguments as an array */
+    bool rest = false;
 };
 
 /** Represents a function in the code
- *  functions start with 'work' keyword, and end with 'end' keyword
- *  They can have paramethers, declared between parenthesis
- *  For example:
- *    work main(param1, patam2)
- *      # body here
+ *    work main(param1, param2 = 10, ...rest)
+ *      // body here
  *    end
+ *  Without a name it's an anonymous function: work(a, b) { a + b }
  */
-
-struct function_expr : expr
+struct function_expr : node<function_expr>
 {
     std::string name;
-    std::vector<std::string> params;
+    std::vector<param> params;
+    type_annotation ret_type;
     expr_ref<block_expr> block;
+    bool uses_super;
+    /** same as params.size(), minus the ones that can be omitted */
+    std::size_t required = 0;
+    bool simple = true; // no defaults and no rest
 
-    function_expr(std::string name_, std::vector<std::string> params_, expr_ref<block_expr> block_)
-        : name{name_},
-          params{std::move(params_)},
-          block{std::move(block_)}
+    function_expr(std::string name_,
+                  std::vector<param> params_,
+                  type_annotation ret_type_,
+                  expr_ref<block_expr> block_,
+                  bool uses_super_);
+
+    std::string label() const;
+    std::vector<expr const *> children() const
     {
-    }
-
-    void accept(expr_visitor &visitor) const override
-    {
-        return visitor.visit(*this);
-    }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
-    {
-        append_tree_prefix(out, prefix, is_last);
-
-        out += std::format("function {}\n", name);
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        for (auto i{0}; i < params.size(); ++i)
-        {
-            append_tree_prefix(out, child_prefix, i == params.size() - 1);
-            out += "param " + params.at(i) + "\n";
-        }
-
-        block->print_tree(out, child_prefix, true);
+        return {block.get()};
     }
 };
 
 /** Represents a function call in the code
- *  calls have the name of function, and the params, wrapped in parenthesis
- *  For example:
  *    print("Hello, World")
  */
-struct call_expr : expr
+struct call_expr : node<call_expr>
 {
     expr_ref<expr> callee;
-    std::vector<expr_ref<expr>> args;
+    exprs args;
 
-    call_expr(expr_ref<expr> callee_, std::vector<expr_ref<expr>> args_)
+    call_expr(expr_ref<expr> callee_, exprs args_)
         : callee{std::move(callee_)},
           args{std::move(args_)}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "call";
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
-    {
-        append_tree_prefix(out, prefix, is_last);
-
-        out += std::format("call \n");
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        callee->print_tree(out, child_prefix, false);
-        for (std::size_t i = 0; i < args.size(); ++i)
-        {
-            args[i]->print_tree(out, child_prefix, i == args.size() - 1);
-        }
-    }
+    std::vector<expr const *> children() const;
 };
 
 /** Represents a Variable Declaration
- *  a variable declaration starts with let keyword
- *  For example:
  *    let name = "Aquiles"
+ *    let x: int = 0
  */
-struct var_decl_expr : expr
+struct var_decl_expr : node<var_decl_expr>
 {
-    std::string name;
-    expr_ref<expr> val;
+    symbol name;
+    /** `let do "x" end: int`, only for extern structs */
+    expr_ref<expr> computed_name;
+    type_annotation type;
+    expr_ref<expr> val; // may be null when there's a type
 
-    var_decl_expr(std::string name_, expr_ref<expr> value_)
-        : name{std::move(name_)},
+    var_decl_expr(symbol name_, type_annotation type_, expr_ref<expr> value_)
+        : name{name_},
+          type{std::move(type_)},
           val{std::move(value_)}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "var decl " + name.str() + (type.text.empty() ? "" : ": " + type.text);
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("var decl {}\n", name);
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        val->print_tree(out, child_prefix, true);
+        return {computed_name.get(), type.computed.get(), val.get()};
     }
 };
 
-/** Represents a return statement in the code
- *  For example:
- *    return "Hi"
- */
-struct return_expr : expr
+/** `return "Hi"` or just `return` */
+struct return_expr : node<return_expr>
 {
     expr_ref<expr> val;
 
@@ -336,28 +314,41 @@ struct return_expr : expr
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "return";
+    }
+    std::vector<expr const *> children() const
+    {
+        return {val.get()};
+    }
+};
+
+/** break and continue */
+struct loop_control_expr : node<loop_control_expr>
+{
+    bool is_break;
+
+    loop_control_expr(bool is_break_)
+        : is_break{is_break_}
+    {
     }
 
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::string label() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("return \n");
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        val->print_tree(out, child_prefix, true);
+        return is_break ? "break" : "continue";
+    }
+    std::vector<expr const *> children() const
+    {
+        return {};
     }
 };
 
 /** Represents any Binary Expression
- *  A Binary Expr has Left and Right Exprs and Returns a Expr
- *  For example:
  *    5 + 5
  *    10 - 5
  */
-struct binary_expr : expr
+struct binary_expr : node<binary_expr>
 {
     enum class op_kind
     {
@@ -366,6 +357,11 @@ struct binary_expr : expr
         mul,
         div,
         mod,
+        bit_and,
+        bit_or,
+        bit_xor,
+        shift_left,
+        shift_right,
         equals,
         not_equals,
         greater_than,
@@ -385,229 +381,212 @@ struct binary_expr : expr
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    /** the operator, "+", and the method that overloads it, "plus" */
+    static char const *op_text(op_kind);
+    static symbol op_method(op_kind);
+
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return std::string{"binary "} + op_text(kind);
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("binary expr \n");
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        left->print_tree(out, child_prefix, false);
-        right->print_tree(out, child_prefix, true);
+        return {left.get(), right.get()};
     }
 };
 
-/** Represents a Assignment Expression
- *  Assignment is composed by <l-value> = <expr>
- *  For example:
+/** `a && b`, `a || b`. The right side only runs when needed */
+struct logical_expr : node<logical_expr>
+{
+    expr_ref<expr> left;
+    expr_ref<expr> right;
+    bool is_and;
+
+    logical_expr(expr_ref<expr> left_, expr_ref<expr> right_, bool is_and_)
+        : left{std::move(left_)},
+          right{std::move(right_)},
+          is_and{is_and_}
+    {
+    }
+
+    std::string label() const
+    {
+        return is_and ? "logical &&" : "logical ||";
+    }
+    std::vector<expr const *> children() const
+    {
+        return {left.get(), right.get()};
+    }
+};
+
+/** Represents a Assignment Expression, <l-value> = <expr>
  *    name = "Aquiles"
- *    age = 15
+ *    age += 1
  */
-struct assignment_expr : expr
+struct assignment_expr : node<assignment_expr>
 {
     expr_ref<expr> target;
     expr_ref<expr> val;
+    std::optional<binary_expr::op_kind> op; // for +=, -=, ...
 
-    assignment_expr(expr_ref<expr> target_, expr_ref<expr> value_)
+    assignment_expr(expr_ref<expr> target_,
+                    expr_ref<expr> value_,
+                    std::optional<binary_expr::op_kind> op_)
         : target{std::move(target_)},
-          val{std::move(value_)}
+          val{std::move(value_)},
+          op{op_}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return std::string{"assignment "} + (op ? binary_expr::op_text(*op) : "") + "=";
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("assignment expr \n");
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        target->print_tree(out, child_prefix, false);
-        val->print_tree(out, child_prefix, true);
+        return {target.get(), val.get()};
     }
 };
 
-/** Represents a simple identifier
- *  For example:
- *    foo
- */
-struct identifier_expr : expr
+/** Represents a simple identifier */
+struct identifier_expr : node<identifier_expr>
 {
-    std::string name;
+    symbol name;
 
-    identifier_expr(std::string name_)
-        : name{std::move(name_)}
+    identifier_expr(symbol name_)
+        : name{name_}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "identifier " + name.str();
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-
-        out += std::format("identifier {}\n", name);
+        return {};
     }
 };
 
-/** Represents a object member access
- *  For Example
- *    struct Foo
- *      work bar()
- *      end
- *    end
- *
- *    fun main()
- *      let foo = Foo.new() # also here
- *      foo.bar() # here
- *    end
- */
-struct member_access_expr : expr
+/** Represents a object member access, `foo.bar` */
+struct member_access_expr : node<member_access_expr>
 {
     expr_ref<expr> obj;
-    std::string name;
+    symbol name;
 
-    member_access_expr(expr_ref<expr> obj_, std::string name_)
+    member_access_expr(expr_ref<expr> obj_, symbol name_)
         : obj{std::move(obj_)},
-          name{std::move(name_)}
+          name{name_}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "member access " + name.str();
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-
-        out += "member access\n";
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        obj->print_tree(out, child_prefix, false);
-
-        append_tree_prefix(out, child_prefix, true);
-        out += std::format("{}\n", name);
+        return {obj.get()};
     }
 };
 
-/** Represents a namespace member access
- *  For Example
- *    namespace Foo
- *      work bar()
- *      end
- *    end
- *
- *    fun main()
- *      Foo::bar()
- *    end
- */
-struct namespace_access_expr : expr
+/** Represents a namespace member access, `Foo::bar` */
+struct namespace_access_expr : node<namespace_access_expr>
 {
     expr_ref<expr> obj;
-    std::string name;
+    symbol name;
 
-    namespace_access_expr(expr_ref<expr> obj_, std::string name_)
+    namespace_access_expr(expr_ref<expr> obj_, symbol name_)
         : obj{std::move(obj_)},
-          name{std::move(name_)}
+          name{name_}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "namespace access " + name.str();
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-
-        out += "namespace access\n";
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        obj->print_tree(out, child_prefix, false);
-
-        append_tree_prefix(out, child_prefix, true);
-        out += std::format("{}\n", name);
+        return {obj.get()};
     }
 };
 
-/** Represents any Aggregate
- * For example:
- * # an Struct
- * struct People do
- *   let name = "Aquiles"
- *   let age = "0"
- *
- *   work new(name, age) do
- *   end
- * end
- *
- * or an Namespace
- * namespace Android do
- *   work people(name, age)
- *     return People.new(name, age)
- *   end
- * end
+/** Represents a namespace
+ *    namespace android do
+ *      work people(name, age) ... end
+ *    end
  */
-struct aggregate_expr : expr
+struct namespace_expr : node<namespace_expr>
 {
+    symbol name;
     expr_ref<block_expr> block;
 
-    aggregate_expr(expr_ref<block_expr> block_)
-        : block{std::move(block_)}
+    namespace_expr(symbol name_, expr_ref<block_expr> block_)
+        : name{name_},
+          block{std::move(block_)}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "namespace " + name.str();
+    }
+    std::vector<expr const *> children() const
+    {
+        return {block.get()};
     }
 };
 
-/** Represents an Struct, see @aggregate_expr */
-struct struct_aggregate_expr : aggregate_expr
+/** Represents an Struct
+ *    struct dog : animal do
+ *      let name = "Rex"
+ *      let age: int = 0      // typed fields are stored exactly like in C
+ *
+ *      work bark(self) ... end
+ *    end
+ *
+ *  `@extern struct` is the same thing, but every field needs a type.
+ */
+struct struct_expr : node<struct_expr>
 {
     std::string name;
+    expr_ref<expr> computed_name;
+    expr_ref<expr> base; // null when it doesn't inherit
+    expr_ref<block_expr> block;
+    bool is_extern;
+    bool is_union;
 
-    struct_aggregate_expr(std::string name_, expr_ref<block_expr> block_)
-        : aggregate_expr(std::move(block_)),
-          name{std::move(name_)}
+    struct_expr(std::string name_,
+                expr_ref<expr> computed_name_,
+                expr_ref<expr> base_,
+                expr_ref<block_expr> block_,
+                bool is_extern_,
+                bool is_union_)
+        : name{std::move(name_)},
+          computed_name{std::move(computed_name_)},
+          base{std::move(base_)},
+          block{std::move(block_)},
+          is_extern{is_extern_},
+          is_union{is_union_}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return std::string{is_extern ? "extern " : ""} + (is_union ? "union " : "struct ") + name;
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("struct {} \n", name);
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        block->print_tree(out, child_prefix, true);
+        return {computed_name.get(), base.get(), block.get()};
     }
 };
 
-/** Represents any conditional
- * Example
+/** Represents if and while
  *   if (hi) {}
  *   else {}
  */
-struct conditional_expr : expr
+struct conditional_expr : node<conditional_expr>
 {
     enum class kind
     {
@@ -631,33 +610,116 @@ struct conditional_expr : expr
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return cond_kind == kind::cond_if ? "if" : "while";
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += cond_kind == kind::cond_if ? "if\n" : "while\n";
-        auto child = prefix + (is_last ? "    " : "│   ");
-        cond->print_tree(out, child, false);
-        then_block->print_tree(out, child, else_branch == nullptr);
-        if (else_branch)
-            else_branch->print_tree(out, child, true);
+        return {cond.get(), then_block.get(), else_branch.get()};
     }
 };
 
-/** Represents an Unary operator
- * Example
- * !null
- * Returns bool true
- */
-struct unary_expr : expr
+/** `for (x in values) { }`, `for (i in 0..10) { }`, `for (key, value in map) { }` */
+struct for_expr : node<for_expr>
+{
+    symbol var;
+    std::optional<symbol> second;
+    expr_ref<expr> iterable;
+    expr_ref<block_expr> block;
+
+    for_expr(symbol var_,
+             std::optional<symbol> second_,
+             expr_ref<expr> iterable_,
+             expr_ref<block_expr> block_)
+        : var{var_},
+          second{second_},
+          iterable{std::move(iterable_)},
+          block{std::move(block_)}
+    {
+    }
+
+    std::string label() const
+    {
+        return "for " + var.str() + (second ? ", " + second->str() : "");
+    }
+    std::vector<expr const *> children() const
+    {
+        return {iterable.get(), block.get()};
+    }
+};
+
+/** try { } catch (e) { } */
+struct try_expr : node<try_expr>
+{
+    expr_ref<block_expr> block;
+    std::optional<symbol> var;
+    expr_ref<block_expr> handler;
+
+    try_expr(expr_ref<block_expr> block_, std::optional<symbol> var_, expr_ref<block_expr> handler_)
+        : block{std::move(block_)},
+          var{var_},
+          handler{std::move(handler_)}
+    {
+    }
+
+    std::string label() const
+    {
+        return "try" + (var ? ", catch " + var->str() : "");
+    }
+    std::vector<expr const *> children() const
+    {
+        return {block.get(), handler.get()};
+    }
+};
+
+struct throw_expr : node<throw_expr>
+{
+    expr_ref<expr> val;
+
+    throw_expr(expr_ref<expr> value_)
+        : val{std::move(value_)}
+    {
+    }
+
+    std::string label() const
+    {
+        return "throw";
+    }
+    std::vector<expr const *> children() const
+    {
+        return {val.get()};
+    }
+};
+
+/** `super.name`, looks for name starting at the parent of the struct where the method is */
+struct super_expr : node<super_expr>
+{
+    symbol name;
+
+    super_expr(symbol name_)
+        : name{name_}
+    {
+    }
+
+    std::string label() const
+    {
+        return "super " + name.str();
+    }
+    std::vector<expr const *> children() const
+    {
+        return {};
+    }
+};
+
+/** Represents an Unary operator, `!null`, `-x`, `~x`, `&x` */
+struct unary_expr : node<unary_expr>
 {
     enum class op_kind
     {
         logical_not,
+        negate,
+        bit_not,
         address_accessor
     };
 
@@ -670,274 +732,174 @@ struct unary_expr : expr
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        static constexpr char const *names[]{"!", "-", "~", "&"};
+        return std::string{"unary "} + names[static_cast<int>(kind)];
+    }
+    std::vector<expr const *> children() const
+    {
+        return {operand.get()};
+    }
+};
+
+/** `0..10`, from 0 to 9 */
+struct range_expr : node<range_expr>
+{
+    expr_ref<expr> from;
+    expr_ref<expr> to;
+
+    range_expr(expr_ref<expr> from_, expr_ref<expr> to_)
+        : from{std::move(from_)},
+          to{std::move(to_)}
+    {
     }
 
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::string label() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += "unary \n";
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        operand->print_tree(out, child_prefix, true);
+        return "range";
+    }
+    std::vector<expr const *> children() const
+    {
+        return {from.get(), to.get()};
     }
 };
 
 /** Represents an array
  * let a = [0, 1, 2]
  */
-struct array_expr : expr
+struct array_expr : node<array_expr>
 {
-    std::vector<expr_ref<expr>> values;
+    exprs values;
 
-    array_expr(std::vector<expr_ref<expr>> _values)
-        : values{std::move(_values)}
+    array_expr(exprs values_)
+        : values{std::move(values_)}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "array";
+    }
+    std::vector<expr const *> children() const;
+};
+
+/** Represents a map
+ * let m = ["one": 1, "two": 2]
+ * let empty = [:]
+ */
+struct map_expr : node<map_expr>
+{
+    std::vector<std::pair<expr_ref<expr>, expr_ref<expr>>> entries;
+
+    map_expr(std::vector<std::pair<expr_ref<expr>, expr_ref<expr>>> entries_)
+        : entries{std::move(entries_)}
+    {
     }
 
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::string label() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("array \n");
+        return "map";
+    }
+    std::vector<expr const *> children() const;
+};
 
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        for (auto i{0}; i < values.size(); ++i)
-        {
-            values[i]->print_tree(out, child_prefix, i == values.size() - 1);
-        }
+/** The C++ types given to a template, `box<int>` */
+struct template_expr : node<template_expr>
+{
+    expr_ref<expr> left;
+    std::string args; // without < and >
+
+    template_expr(expr_ref<expr> left_, std::string args_)
+        : left{std::move(left_)},
+          args{std::move(args_)}
+    {
+    }
+
+    std::string label() const
+    {
+        return "template <" + args + ">";
+    }
+
+    std::vector<expr const *> children() const
+    {
+        return {left.get()};
     }
 };
 
-/** Represents an index access
- * let a = [0, 1, 2]
- * a[0] // the access
- */
-struct index_access_expr : expr
+/** Represents an index access, `a[0]` */
+struct index_access_expr : node<index_access_expr>
 {
     expr_ref<expr> left;
     expr_ref<expr> index;
 
-    index_access_expr(expr_ref<expr> _left, expr_ref<expr> _index)
-        : left{std::move(_left)},
-          index{std::move(_index)}
+    index_access_expr(expr_ref<expr> left_, expr_ref<expr> index_)
+        : left{std::move(left_)},
+          index{std::move(index_)}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "index access";
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
+    std::vector<expr const *> children() const
     {
-        append_tree_prefix(out, prefix, is_last);
-        out += std::format("array \n");
-
-        auto child_prefix = prefix + (is_last ? "    " : "│   ");
-        left->print_tree(out, child_prefix, false);
-        index->print_tree(out, child_prefix, true);
+        return {left.get(), index.get()};
     }
 };
 
-/** Base for any directive
- *  *abstract class.
- *  directive are special expressions
- *  For example:
- *    @import("android") is the import directive
+/** Represents any directive
+ *    @import("module")
+ *    @extern("puts", "int", "c", "string")
+ *    @extern(name = "puts", ret = "int", lib = "c", params = ["string"])
+ *    @cdef("c", "int puts(const char *);")
+ *    @cinclude("stdio.h", "c")
+ *    @cppdef("shapes", "class Circle { public: Circle(double r); double area(); };")
+ *    @objc("NSString")
  */
-struct directive_expr : expr
+struct directive_expr : node<directive_expr>
 {
-    expr_ref<expr> name;
-
-    directive_expr(expr_ref<expr> &name_)
-        : name{std::move(name_)}
+    struct arg
     {
-    }
-};
-
-/** Represents the @extern(...) directive
- *  Example:
- *  @extern(
- *    name = "puts", // name
- *    ret = "int",   // return typr
- *    lib = "c",     // function lib
- *    pointer        // arguments
- *  )
- *  NOTE: you can omit the emit the arg labels, the important is the order.
- */
-struct extern_function_directive_expr : directive_expr
-{
-    expr_ref<expr> ret_type;
-    expr_ref<expr> lib;
-    std::vector<expr_ref<expr>> params_types;
-
-    extern_function_directive_expr(expr_ref<expr> &name_,
-                                   expr_ref<expr> &ret_type_,
-                                   expr_ref<expr> &lib_,
-                                   std::vector<expr_ref<expr>> &params_types_)
-        : directive_expr{name_},
-          ret_type{std::move(ret_type_)},
-          lib{std::move(lib_)},
-          params_types{std::move(params_types_)}
-    {
-    }
-
-    void accept(expr_visitor &visitor) const override
-    {
-        return visitor.visit(*this);
-    }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
-    {
-        append_tree_prefix(out, prefix, is_last);
-        out += "extern\n";
-
-        const auto child_prefix = prefix + (is_last ? "    " : "│   ");
-
-        const auto print_child =
-            [&](const char *label, const expr &node, const std::string &node_prefix, bool last)
-        {
-            append_tree_prefix(out, node_prefix, last);
-            out += label;
-            out += '\n';
-
-            node.print_tree(out, node_prefix + (last ? "    " : "│   "), true);
-        };
-
-        print_child("name", *name, child_prefix, false);
-        print_child("ret", *ret_type, child_prefix, false);
-        print_child("lib", *lib, child_prefix, params_types.empty());
-
-        for (std::size_t i = 0; i < params_types.size(); ++i)
-        {
-            print_child("param", *params_types[i], child_prefix, i + 1 == params_types.size());
-        }
-    }
-};
-
-/** Represents the import directive
- *  Example:
- *   @import("io")
- */
-struct import_directive_expr : directive_expr
-{
-    import_directive_expr(expr_ref<expr> &module_)
-        : directive_expr{module_}
-    {
-    }
-
-    void accept(expr_visitor &visitor) const override
-    {
-        return visitor.visit(*this);
-    }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
-    {
-        append_tree_prefix(out, prefix, is_last);
-        out += "import\n";
-
-        const auto child_prefix = prefix + (is_last ? "    " : "│   ");
-
-        append_tree_prefix(out, child_prefix, true);
-        out += "module\n";
-
-        name->print_tree(out, child_prefix + "    ", true);
-    }
-};
-
-/** Represents the @extern struct directive
- * Example
- * @extern
- * struct Color do
- *  let r: uchar
- *  let g: uchar
- *  let b: uchar
- *  let a: uchar
- * end
- */
-struct extern_struct_directive_expr : directive_expr
-{
-    struct field
-    {
-        expr_ref<expr> name;
-        expr_ref<expr> type;
+        std::string label; // may be empty
+        expr_ref<expr> value;
     };
 
-    std::vector<field> fields;
+    std::string name;
+    std::vector<arg> args;
 
-    extern_struct_directive_expr(expr_ref<expr> name_, std::vector<field> fields_)
-        : directive_expr{name_},
-          fields{std::move(fields_)}
+    directive_expr(std::string name_, std::vector<arg> args_)
+        : name{std::move(name_)},
+          args{std::move(args_)}
     {
     }
 
-    void accept(expr_visitor &visitor) const override
+    std::string label() const
     {
-        return visitor.visit(*this);
+        return "directive @" + name;
     }
-
-    void print_tree(std::string &out, const std::string &prefix, bool is_last) const override
-    {
-        append_tree_prefix(out, prefix, is_last);
-        out += "extern struct\n";
-
-        const auto child_prefix = prefix + (is_last ? "    " : "│   ");
-
-        append_tree_prefix(out, child_prefix, false);
-        out += "name\n";
-
-        name->print_tree(out, child_prefix + "│   ", true);
-
-        for (std::size_t i = 0; i < fields.size(); ++i)
-        {
-            const auto &field = fields[i];
-            const bool last = i + 1 == fields.size();
-
-            append_tree_prefix(out, child_prefix, last);
-            out += "field\n";
-
-            const auto field_prefix = child_prefix + (last ? "    " : "│   ");
-
-            append_tree_prefix(out, field_prefix, false);
-            out += "name\n";
-
-            field.name->print_tree(out, field_prefix + "│   ", true);
-
-            append_tree_prefix(out, field_prefix, true);
-            out += "type\n";
-
-            field.type->print_tree(out, field_prefix + "    ", true);
-        }
-    }
+    std::vector<expr const *> children() const;
 };
 
 struct program
 {
-    std::vector<expr_ref<expr>> body;
+    exprs body;
 };
 
-inline std::ostream &operator<<(std::ostream &os, const expr &expr)
+inline std::ostream &operator<<(std::ostream &os, expr const &expr)
 {
     std::string out;
     expr.print_tree(out, "", true);
-    os << out;
-    return os;
+    return os << out;
 }
 
-} // namespace ast
-} // namespace kpp
+} // namespace kpp::ast
 
 template <>
 struct std::formatter<kpp::ast::expr> : std::formatter<std::string>
 {
-    auto format(const kpp::ast::expr &expr, format_context &ctx) const
+    auto format(kpp::ast::expr const &expr, format_context &ctx) const
     {
         std::string out;
         expr.print_tree(out, "", true);

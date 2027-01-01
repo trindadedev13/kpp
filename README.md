@@ -1,188 +1,220 @@
 # Kilate++
 
 **Kilate++** is a small interpreted programming language, the evolution of [Kilate](https://github.com/trindadedev13/kilate).
-It has a simple syntax, `do ... end` blocks, and direct access to C libraries.
+It has a simple syntax, blocks that end with `end` like in Ruby and inheritance.
 
 Source files use the `.kpp` extension.
 
+```kpp
+struct animal
+  let name = ""
+
+  work initialize(self, name)
+    self.name = name
+  end
+
+  work speak(self)
+    self.name + " makes a sound"
+  end
+end
+
+struct dog : animal
+  work speak(self)
+    super.speak() + ": woof!"
+  end
+end
+
+println(dog::new("Rex").speak())
+```
+
 ## Features
 
-- Variables
-- `if` / `else` (also works as an expression)
-- `while` loops
-- Structs with constructors and methods
-- Operator overloading
-- Calling C functions
-- Using C structs
-- Strings are automatically converted to pointers
-- Blocks with `do ... end` or `{ ... }`
+- Structs with constructors, inheritance, `super` and operator overloading
+- Functions with default and variable arguments, closures, `for`, `try` / `catch`
+- Arrays, maps, strings, modules and namespaces
+- No dependencies
 
-## Variables
+## Build
+
+You need CMake and a C++23 compiler (GCC 13 or Clang 18, or newer).
+
+```sh
+make            # build in .build
+make tests
+make install
+```
+
+## Syntax
+
+### Variables
 
 ```kpp
 let name = "Kilate++"
 let age = 1
+let big = 10_000_000_000   // long
+let pi = 3.14
 let nothing = null
+age += 1
 ```
 
-## Blocks
+### Blocks
 
-Instead of `do ... end`, you can also use `{ ... }`. Both styles do the same thing.
-
-```kpp
-let i = 0
-
-while (i < 3)
-{
-  i = i + 1
-}
-```
+A block goes from the line break to `end`. There's no `do`, and parentheses are optional.
 
 ```kpp
-struct point
-{
-  let x = 0
+if age > 10
+  println("old")
+elsif age > 5
+  println("not so old")
+else
+  println("new")
+end
 
-  work initialize(self, x)
-  {
-    self.x = x
-  }
-}
+while age < 3
+  age += 1
+end
 
-let p = point::new(1)
-```
+for i in 0..3
+  println(i)
+end
 
-## If / else
-
-`if` can be used as an expression.
-
-```kpp
-let loud = true
-
-let volume = if (loud) {
-  10
-} else {
-  1
-}
-```
-
-> Use `{ ... }` for `if`/`else` expressions for now. The `do ... end` form still needs some fixes.
-
-## While
-
-```kpp
-let i = 0
-
-while (i < 3)
-do
-  i = i + 1
+for key, value in ["a": 1, "b": 2]
+  println(key, value)
 end
 ```
 
-## Structs
+In a single line, `then` separates the condition: `if x then y end`. `{ ... }` also works everywhere,
+and code with the old `do ... end` still runs.
 
-Structs are declared with `struct`, and methods with `work`.
-The first argument of a method is always the instance (`self`).
+Since line breaks matter, `(`, `[`, `-` and `&` in the beginning of a line start a new expression,
+except inside of parentheses.
+
+`if`, `try` and blocks have a value, the last one of them:
+
+```kpp
+let volume = if loud
+  10
+else
+  1
+end
+```
+
+### Functions
+
+```kpp
+work add(a, b = 1)
+  a + b // the last value is returned, `return` also works
+end
+
+work all(first, ...others)
+  others.size()
+end
+
+work hello // without parameters, the parentheses are optional
+  println("hello")
+end
+
+let twice = work(x) x * 2 end
+println([1, 2, 3].map(twice))
+```
+
+### Structs
+
+The first argument of a method is the instance (`self`). `new` is created automatically: it
+creates the struct and calls `initialize`.
 
 ```kpp
 struct point
-do
   let x = 0
   let y = 0
+  let ORIGIN = "0,0" // names in uppercase belong to the struct: point::ORIGIN
 
   work initialize(self, x, y)
-  do
     self.x = x
     self.y = y
   end
 
-  work move(self, dx, dy)
-  do
-    self.x = self.x + dx
-    self.y = self.y + dy
-  end
-end
-
-let p = point::new(1, 2)
-p.move(3, 4)
-```
-
-`new` is created automatically: it allocates the struct and calls `initialize`.
-
-## Operator overloading
-
-Define methods like `plus` and `minus` to customize `+` and `-`.
-
-```kpp
-struct money
-do
-  let value = 0
-
-  work initialize(self, value)
-  do
-    self.value = value
-  end
-
   work plus(self, other)
-  do
-    self.value = self.value + other
+    point::new(self.x + other.x, self.y + other.y)
+  end
+
+  work to_str(self)
+    "({}, {})".format(self.x, self.y)
   end
 end
 
-let wallet = money::new(10)
-wallet + 5
+println(point::new(1, 2) + point::new(3, 4))
 ```
 
-## Calling C functions
+Operators are methods: `plus` `minus` `times` `div` `mod` `negate` `equals` `less_than` `at` `set_at`
+`call` `bit_and` `bit_or` `bit_xor` `bit_not` `shift_left` `shift_right`.
 
-Use `@extern` with the function name, return type, library, and parameter types.
-
-```kpp
-let puts = @extern(
-  name = "puts",
-  ret = "int",
-  lib = "c",
-  "pointer"
-)
-
-puts("Hello from C!")
-```
-
-A shorter form without labels also works:
+### Inheritance
 
 ```kpp
-let abs = @extern("abs", "int", "c", "int")
+struct point3 : point
+  let z = 0
 
-abs(42)
-```
+  work initialize(self, x, y, z)
+    super(x, y)
+    self.z = z
+  end
 
-## C structs
-
-Declare a C struct with `@extern struct` and create it with `new`.
-
-```kpp
-@extern
-struct Color
-do
-  let r: uchar
-  let g: uchar
-  let b: uchar
-  let a: uchar
+  work to_str(self)
+    super.to_str() + " z=" + self.z
+  end
 end
 
-let red = Color::new(255, 0, 0, 255)
+point3::new(1, 2, 3).is_a(point) // true
 ```
 
-## Extern types
+Structs can also inherit from `array`, `map`, `error`.
+`struct array ... end` adds methods to the built-in type.
 
-`int`, `uchar`, `bool`, `void`, `pointer`, and any struct declared with `@extern struct`.
-
-## Comments
+### Errors
 
 ```kpp
-// this is a comment
+try
+  throw "something"
+catch e
+  println(e)
+end
 ```
+
+Errors of the runtime have `message` and `trace`. Any value can be thrown.
+
+### Modules
+
+```kpp
+let util = @import("lib/util") // lib/util.kpp, relative to this file
+util::run()
+
+namespace geometry
+  let scale = 2
+end
+println(geometry::scale)
+
+let inner = @import("lib/shapes").geometry // only one namespace of the module
+```
+
+They're searched in the folder of the file, the current one, and `-I`.
+
+## How it works
+
+The source becomes a tree, and the tree becomes the bytecode of a virtual machine with registers.
+Each variable of a function is a register, so nothing is searched by name while it runs; only the
+variables of a file or namespace are. Numbers, booleans and null are stored in the value itself,
+without allocating memory.
+
+Functions call each other without using the stack of C, so recursion can go up to 200,000 calls.
+
+| File | |
+|---|---|
+| `src/lexer.cpp`, `src/parser.cpp` | source to tree |
+| `src/compiler.cpp` | tree to bytecode |
+| `src/vm.cpp` | runs the bytecode |
+| `src/interpreter.cpp`, `src/object.cpp` | members, operators, structs, modules |
 
 ## Status
 
-Kilate++ is under development. There are no arrays yet, and the way `@extern` describes parameter types will change once they are added.
+Kilate++ is under development.
