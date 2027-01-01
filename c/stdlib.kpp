@@ -1,14 +1,14 @@
 @extern
-struct sockaddr_in do
-    let family: ushort
-    let port: ushort
-    let ip: uint
-    let zero: uint64_t
+struct sockaddr_in
+  let family: ushort
+  let port: ushort
+  let ip: uint
+  let zero: uint64_t
 end
 
 @extern
-struct option do
-    let value: int
+struct option
+  let value: int
 end
 
 let socket = @extern("socket", "int", "c", "int", "int", "int")

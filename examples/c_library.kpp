@@ -1,0 +1,26 @@
+// using a C library: the header has everything, so nothing is declared by hand
+let c = @cinclude("stdio.h")
+let time = @cinclude("time.h")
+
+c::printf("%s has %d letters\n", "Kilate", 6)
+
+// a C function that returns a pointer to a struct
+let now = time::time(null)
+println("year", time::localtime(&now).tm_year + 1900)
+
+// or a struct of ours, filled by C
+let date: time::tm
+time::localtime_r(&now, &date)
+println("month", date.tm_mon + 1)
+
+// without the header (or a C compiler), with the declarations
+let libc = @cdef("c", "
+  void qsort(void *base, size_t count, size_t size, int (*compare)(const int *, const int *));
+")
+// arrays are given to C and come back changed,
+// and a function of the language is a C function pointer
+let numbers = [5, 1, 4, 2, 3]
+libc::qsort(numbers, numbers.size(), sizeof("int"), work(a, b)
+  a[0] - b[0]
+end)
+println(numbers)
