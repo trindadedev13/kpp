@@ -139,3 +139,7 @@ assert_eq(r.get(), 99)
   let smaller = a < b
   assert(smaller)
 }
+
+// a number is never equal to something that isn't a number
+assert_eq([1 == null, 1 == "1", 1.5 == [1.5], null == 1, 2 != "2"], [false, false, false, false, true])
+assert_eq(1.equals("1"), false)

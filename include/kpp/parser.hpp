@@ -140,6 +140,8 @@ private:
     std::string const *m_filename = nullptr;
     std::size_t m_pos = 0;
     int m_nesting = 0;      // open '(' and '['
+    /** the last block ended in a word that continues it, such as `else` */
+    bool m_stopped = false;
     int m_declarations = 0; // to know which blocks need a scope
     bool m_uses_super = false;
 };

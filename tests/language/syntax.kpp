@@ -148,3 +148,21 @@ struct no_parens
 end
 assert_eq(no_parens::a(), 9)
 assert_eq(no_parens::b(), 4)
+
+// an `if` that is the last thing before the `else` of another one
+work nested(a, b)
+  if a
+    if b
+      return 1
+    end
+  elsif b
+    if a == null
+      return 2
+    end
+  else
+    return 3
+  end
+  4
+end
+assert_eq([nested(true, true), nested(true, false), nested(null, true)], [1, 4, 2])
+assert_eq([nested(false, true), nested(false, false)], [4, 3])

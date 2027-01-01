@@ -1001,6 +1001,9 @@ bool interpreter::equals(object_ref const &a, object_ref const &b)
         };
         return address(a) == address(b);
     }
+    /** their method `equals` is this function */
+    if (is_number(a))
+        return false;
     if (auto m = a->type()->find_method(method))
         return obj::is_true(call_function(m, a, {b}));
     if (a->kind() != b->kind())
