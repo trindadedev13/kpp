@@ -1,0 +1,11 @@
+// what a kpp built with KPP_CPP=OFF and KPP_OBJC=OFF says when something is missing
+work message(fn)
+  try fn() catch e then return string(e) end
+  null
+end
+assert_eq(message(work() @cppdef("x", "class a {};") end),
+          "@cppdef needs C++, and this kpp was built without it (KPP_CPP=OFF)")
+assert_eq(message(work() @cinclude("vector") end),
+          "vector needs C++, and this kpp was built without it (KPP_CPP=OFF)")
+assert_eq(message(work() @objc("NSString") end),
+          "this kpp was built without Objective-C (KPP_OBJC=OFF)")

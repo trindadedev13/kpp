@@ -9,7 +9,6 @@
 
 @extern
 struct Color
-do
   let r: uchar
   let g: uchar
   let b: uchar
@@ -22,11 +21,9 @@ end
 // and where's the library located.
 //
 // as you can see, after library, the arguments are not named
-// it's because they-re the paramether types
+// it's because they're the parameter types
 // like: InitWindow(int, int, pointer),
-// NOTE: this way of describing the params types is temporary
-// it will be changed to array type, when i implement arrays in the language
-// but since there's no arrays yet, i did this.
+// an array also works: params = ["int", "int", "pointer"]
 //
 // And, you can see that, in the others @extern i didn't used the arguments labels (name=, lib=)
 // that's because you don't need to label them
@@ -53,24 +50,15 @@ let draw_text = @extern("DrawText", "void", "raylib", "pointer", "int", "int", "
 let background = Color::new(30, 30, 46, 255)
 let text_color = Color::new(255,255,255,255)
 
-// here's the if-else, same as in other languages
+// here's the if-else, it's an expression, so it has a value
+// the block goes from the line break to the `end`
 // you can change the boolean below to see
-// Btw, even thought i prefer the do..end syntax
-// i don't recommend you using here, because it need some fixes
-// this if with do..end would be:
-// if (wide) do
-//   60
-// end else do
-//   30
-// end
-// i'll change it to have the end only in the end, but i won't do this now
-// so until i do this, just use the {..}
 let wide = true
-let text_size = if (wide) {
+let text_size = if wide
   60
-} else {
+else
   30
-}
+end
 
 // Here we call the init
 // as you can see, we can provide the string directly to the 'pointer' argument
@@ -80,13 +68,12 @@ init_window(800, 600, "KPP + Raylib")
 // well, here's the while, there's nothing different from other languages
 // just a condition and a block
 while (!window_should_close())
-do
   begin_drawing()
   clear_background(background)
   draw_text(
-        "Hello, from kilate!",
-        100, 100,
-        text_size, text_color
+    "Hello, from kilate!",
+    100, 100,
+    text_size, text_color
   )
   end_drawing()
 end

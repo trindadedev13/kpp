@@ -24,12 +24,22 @@ set(KPP_SOURCES
     src/builtins/globals.cpp
     src/builtins/numbers.cpp
     src/builtins/objects.cpp
+    src/builtins/pointers.cpp
     src/builtins/strings.cpp
+    src/c_api.cpp
     src/compiler.cpp
     src/directives.cpp
+    src/ffi/abi.cpp
+    src/ffi/bindings.cpp
+    src/ffi/ctype.cpp
+    src/ffi/decls.cpp
+    src/ffi/library.cpp
+    src/ffi/marshal.cpp
+    src/ffi/no_cpp.cpp
+    src/ffi/no_objc.cpp
+    src/ffi/toolchain.cpp
     src/interpreter.cpp
     src/lexer.cpp
-    src/no_ffi.cpp
     src/object.cpp
     src/parser.cpp
     src/token.cpp
@@ -41,6 +51,7 @@ set(KPP_SOURCES
 add_library(kpp_objects OBJECT ${KPP_SOURCES})
 target_include_directories(kpp_objects PUBLIC include)
 target_link_libraries(kpp_objects PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_definitions(kpp_objects PRIVATE KPP_NO_CPP KPP_NO_OBJC)
 target_compile_options(kpp_objects PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 
 # static lib
@@ -63,12 +74,13 @@ if(KPP_SHARED)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
-# executable
+# executable. It exports the C API, so C libraries loaded by a program can use kpp.h
 add_executable(kpp
     src/main.cpp
     $<TARGET_OBJECTS:kpp_objects>)
 target_include_directories(kpp PRIVATE include)
 target_link_libraries(kpp PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+set_target_properties(kpp PROPERTIES ENABLE_EXPORTS ON)
 
 install(TARGETS kpp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
