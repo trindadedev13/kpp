@@ -1432,7 +1432,7 @@ object_ref interpreter::make_reference(ast::expr const &target)
         auto o = eval(*member->obj);
         auto view = see_through(o);
         if (auto *s = as<obj::struct_object>(view); s && s->layout)
-            if (auto f = s->layout->find_field(member->name.str()))
+            if (auto f = s->layout->find_field(member->name.str(), s->data))
             {
                 if (f->bit_width)
                     panic("bit-fields have no address");
@@ -1647,6 +1647,19 @@ void interpreter::visit(ast::for_expr const &expr)
     default:
         break;
     }
+
+    /** containers of C++. The ones with two values, like std::map, give the key and the value */
+    long long position = 0;
+    if (ffi::iterate(*this,
+                     see_through(values),
+                     [&](object_ref v)
+                     {
+                         auto index = obj::number(position++);
+                         if (expr.second && v->type()->name.starts_with("std::pair<"))
+                             return step(get_member(v, "first"), get_member(v, "second"));
+                         return step(index, std::move(v));
+                     }))
+        return finish();
 
     /** anything with size() and at(i) */
     static symbol const size{"size"}, at{"at"};

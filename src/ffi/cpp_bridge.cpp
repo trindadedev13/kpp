@@ -18,7 +18,7 @@ using fn_kind = cpp_function::kind;
 
 void *upcast(obj::struct_object const &self, ctype const &base)
 {
-    auto off = self.layout ? base_offset(*self.layout, base) : std::nullopt;
+    auto off = self.layout ? base_offset(*self.layout, base, self.data) : std::nullopt;
     if (!off)
         panic("{} isn't a {}", self.type()->name, base.name);
     return self.data + *off;
@@ -34,16 +34,67 @@ static void *find_symbol(std::shared_ptr<library> const &lib, std::string const 
     return dlsym(RTLD_DEFAULT, symbol.c_str());
 }
 
-static void *resolve(cpp_function &fn, std::shared_ptr<library> const &lib, bool as_base = false)
+/** C++ objects given by value have to be copied by C++ */
+static bool needs_copies(cpp_function const &fn)
 {
-    if (as_base && !fn.base_symbol.empty())
-        if (auto *p = find_symbol(lib, fn.base_symbol))
-            return p;
-    if (!fn.address)
-        fn.address = find_symbol(lib, fn.symbol);
-    if (!fn.address)
-        fn.address = find_symbol(lib, fn.base_symbol);
-    return fn.address;
+    return std::any_of(fn.sig->params.begin(),
+                       fn.sig->params.end(),
+                       [](auto const &p)
+                       {
+                           return p->is_struct() && !p->is_std_string &&
+                                  (p->by_address || !p->complete);
+                       });
+}
+
+/** compiles a call of a function that the library doesn't have */
+static void find_glue(cpp_function &fn, std::string &error)
+{
+    if (fn.owner && fn.owner->cls)
+        fn.glue = method_glue(*fn.owner, fn, error);
+    else if (fn.unit)
+        fn.glue = function_glue(*fn.unit, fn.unit_index, error);
+}
+
+void *resolve(cpp_function &fn, std::shared_ptr<library> const &lib, bool as_base)
+{
+    if (fn.glue)
+        return nullptr;
+    std::string error;
+    if (needs_copies(fn))
+        find_glue(fn, error);
+    if (fn.glue)
+        return nullptr;
+    if (!fn.is_local)
+    {
+        if (as_base && !fn.base_symbol.empty())
+            if (auto *p = find_symbol(lib, fn.base_symbol))
+                return p;
+        if (!fn.address)
+            fn.address = find_symbol(lib, fn.symbol);
+        if (!fn.address)
+            fn.address = find_symbol(lib, fn.base_symbol);
+        if (fn.address)
+            return fn.address;
+    }
+    find_glue(fn, error);
+    if (!fn.glue && !error.empty())
+        panic("{} only exists in the header, and it can't be compiled:\n      {}",
+              fn.owner ? fn.owner->name + "::" + fn.source : fn.source,
+              error);
+    return nullptr;
+}
+
+void (*find_destructor(ctype_ref const &type, std::shared_ptr<library> const &lib))(void *)
+{
+    if (!type->cls || !type->by_address || type->cls->destroy)
+        return type->cls ? type->cls->destroy : nullptr;
+    for (auto &m : type->cls->methods)
+        if (m.type == fn_kind::destructor && !m.address)
+            m.address = find_symbol(lib, m.symbol);
+    for (auto const &m : type->cls->methods)
+        if (m.type == fn_kind::destructor && m.address)
+            return type->cls->destroy = reinterpret_cast<void (*)(void *)>(m.address);
+    return destructor_glue(*type);
 }
 
 static cpp_function &choose_overload(std::vector<cpp_function *> const &options, args_t const &args)
@@ -97,9 +148,10 @@ object_ref make_overloaded_function(std::vector<cpp_function> fns, std::shared_p
         for (auto &fn : fns)
             options.push_back(&fn);
         auto &fn = choose_overload(options, args);
-        if (!resolve(fn, lib))
+        auto *address = resolve(fn, lib);
+        if (!address && !fn.glue)
             panic("no symbol {} in library {}", fn.symbol, lib ? lib->name : "");
-        return call_c(in, fn, fn.address, {}, args);
+        return call_c(in, fn, address, {}, args);
     };
     return obj::make_object<obj::function_object>(std::move(f));
 }
@@ -110,17 +162,11 @@ static void set_destructor(obj::struct_object &self,
                            std::shared_ptr<library> const &lib)
 {
     auto const offset = *base_offset(*self.layout, *layout);
-    for (auto &m : layout->cls->methods)
-        if (m.type == fn_kind::destructor)
-            if (auto *address = resolve(m, lib))
-            {
-                self.destructor = [address, offset](void *data)
-                {
-                    reinterpret_cast<void (*)(void *)>(address)(static_cast<std::byte *>(data) +
-                                                                offset);
-                };
-                return;
-            }
+    if (auto destroy = find_destructor(layout, lib))
+        self.destructor = [destroy, offset](void *data)
+        {
+            destroy(static_cast<std::byte *>(data) + offset);
+        };
 }
 
 static object_ref construct(interpreter &in,
@@ -131,8 +177,9 @@ static object_ref construct(interpreter &in,
                             args_t const &args)
 {
     bool const subclass = self.layout != layout || self.type() != layout->script_type;
-    auto *address = resolve(ctor, lib, subclass);
-    if (!address)
+    /** the version for subclasses expects that somebody else creates the virtual bases */
+    auto *address = resolve(ctor, lib, subclass && layout->cls->vbases.empty());
+    if (!address && !ctor.glue)
         panic("the library doesn't export the constructor of {} ({})", layout->name, ctor.symbol);
     call_c(in, ctor, address, {upcast(self, *layout)}, args);
     set_destructor(self, layout, lib);
@@ -156,14 +203,19 @@ static object_ref construct_default(interpreter &in,
     path.push_back(path.back());
     ctor.symbol = mangle_function(path, ctor, "C1");
     ctor.base_symbol = mangle_function(path, ctor, "C2");
-    if (resolve(ctor, lib))
+    if (find_symbol(lib, ctor.symbol) || find_symbol(lib, ctor.base_symbol))
         return construct(in, self, layout, ctor, lib, {});
+    std::string error;
+    ctor.glue = default_constructor_glue(*layout, error);
+    if (ctor.glue)
+        return construct(in, self, layout, ctor, lib, {});
+    if (!error.empty())
+        panic("can't create a {}:\n      {}", layout->name, error);
 
-    bool simple = true;
-    for (std::size_t i = 0; i < layout->cls->bases.size(); ++i)
-        if (static_cast<int>(i) != layout->cls->primary)
-            simple = simple && !(layout->cls->bases[i].type->cls &&
-                                 layout->cls->bases[i].type->cls->has_vptr);
+    bool simple = layout->cls->vbases.empty();
+    for (auto const &b : layout->cls->bases)
+        if (b.type.get() != layout->cls->primary)
+            simple = simple && !(b.type->cls && b.type->cls->has_vptr);
     auto *table = static_cast<void **>(find_symbol(lib, mangle_vtable(layout->cls->path)));
     if (!simple || !table)
         panic("can't create a {}: the library doesn't export its constructor", layout->name);
@@ -187,9 +239,10 @@ static object_ref call_cpp(interpreter &in,
 
     if (fn.type == fn_kind::function)
     {
-        if (!resolve(fn, lib))
+        auto *address = resolve(fn, lib);
+        if (!address && !fn.glue)
             panic("the library doesn't export {}::{} ({})", layout->name, fn.name, fn.symbol);
-        return call_c(in, fn, fn.address, {}, args);
+        return call_c(in, fn, address, {}, args);
     }
 
     auto *s = as<obj::struct_object>(self);
@@ -200,7 +253,8 @@ static object_ref call_cpp(interpreter &in,
 
     void *this_ptr = upcast(*s, *fn.owner);
     void *address = nullptr;
-    if (fn.is_virtual && !super)
+    /** the glue calls exactly this version, and the object may have other */
+    if (fn.is_virtual && !super && !needs_copies(fn))
     {
         void **table;
         std::memcpy(&table, this_ptr, sizeof table);
@@ -210,8 +264,8 @@ static object_ref call_cpp(interpreter &in,
     }
     else
         address = resolve(fn, lib);
-    if (!address)
-        panic("the library doesn't export {}::{} ({}). Is it inline, or pure virtual?",
+    if (!address && !fn.glue)
+        panic("the library doesn't export {}::{} ({}). Is it pure virtual?",
               layout->name,
               fn.name,
               fn.symbol);
@@ -250,6 +304,52 @@ void bind_class(obj::type_object *type, ctype_ref const &layout, std::shared_ptr
             it->second.push_back(&m);
     }
 
+    /** templates, and what our parser couldn't understand */
+    for (auto const &name : cls->dynamic_methods)
+    {
+        std::erase_if(groups,
+                      [&](auto const &g)
+                      {
+                          return g.first == name;
+                      });
+        bool const constructor = name == "initialize";
+        auto call = [layout, name, constructor, lib](
+                        interpreter &in, object_ref const &self, args_t const &args)
+        {
+            auto const list = argument_list(args.size());
+            auto *s = as<obj::struct_object>(self);
+            if (!s)
+                return call_dynamic(in,
+                                    *layout->cls->unit,
+                                    layout->name + "::" + name + "(" + list + ")",
+                                    "",
+                                    nullptr,
+                                    nullptr,
+                                    args);
+            auto *address = upcast(*s, *layout);
+            if (!constructor)
+                return call_dynamic(in,
+                                    *layout->cls->unit,
+                                    "$S." + name + "(" + list + ")",
+                                    layout->name + " &",
+                                    address,
+                                    self,
+                                    args);
+            call_dynamic(in,
+                         *layout->cls->unit,
+                         "(void)::new ((void *)$S) " + layout->name + "(" + list + ")",
+                         "void *",
+                         address,
+                         self,
+                         args);
+            set_destructor(*s, layout, lib);
+            if (s->type() != layout->script_type)
+                install_vtable(in, *s);
+            return obj::null();
+        };
+        type->define_method(name, call);
+    }
+
     for (auto &[name, options] : groups)
     {
         bool const is_static = std::all_of(options.begin(),
@@ -268,14 +368,25 @@ void bind_class(obj::type_object *type, ctype_ref const &layout, std::shared_ptr
             is_static);
     }
 
-    if (cls->has_vptr && !type->methods.find("initialize"))
-        type->define_method("initialize",
-                            [layout, lib](interpreter &in, object_ref const &self, args_t const &args)
-                            {
-                                check_args("initialize", args, 0, 0);
-                                return construct_default(
-                                    in, static_cast<obj::struct_object &>(*self), layout, lib);
-                            });
+    bool const needs_constructor =
+        cls->has_vptr || (cls->unit && (layout->by_address || cls->has_default_values));
+    if (needs_constructor && !type->methods.find("initialize"))
+        type->define_method(
+            "initialize",
+            [layout, lib](interpreter &in, object_ref const &self, args_t const &args)
+            {
+                auto &s = static_cast<obj::struct_object &>(*self);
+                construct_default(in, s, layout, lib);
+                if (args.empty())
+                    return obj::null();
+                /** like `point{1, 2}` */
+                auto const fields = s.list_properties();
+                if (args.size() != fields.size() || layout->cls->has_vptr)
+                    check_args("initialize", args, 0, layout->cls->has_vptr ? 0 : fields.size());
+                for (std::size_t i = 0; i < args.size(); ++i)
+                    s.set_property(fields[i], args[i]);
+                return obj::null();
+            });
 }
 
 /** ---- virtual methods written in the language ---- */
@@ -285,14 +396,12 @@ struct patched_vtables
     struct table
     {
         std::size_t offset; // where the vtable pointer is
+        std::size_t header; // the words before the methods
         std::vector<void *> words;
     };
     std::vector<table> tables;
     std::vector<std::unique_ptr<closure>> closures;
 };
-
-/** before the methods: offset to the top of the object, and type information */
-constexpr std::size_t vtable_header = 2;
 
 static std::shared_ptr<object> find_instance(interpreter &in, void *this_ptr, std::size_t offset)
 {
@@ -313,14 +422,20 @@ static void patch_table(interpreter &in,
                         obj::type_object *native,
                         ctype const &layout,
                         std::size_t offset,
+                        bool is_virtual,
                         obj::struct_object const &self,
                         patched_vtables &out)
 {
+    /** the same pointer may be shared by many bases */
+    for (auto const &t : out.tables)
+        if (t.offset == offset)
+            return;
+    auto const header = vtable_prefix_size(layout, is_virtual);
     void **original;
     std::memcpy(&original, self.data + offset, sizeof original);
     auto const count = static_cast<std::size_t>(layout.cls->slots);
     patched_vtables::table table{
-        offset, std::vector<void *>(original - vtable_header, original + count)};
+        offset, header, std::vector<void *>(original - header, original + count)};
 
     for (auto const *c = &layout; c;)
     {
@@ -328,7 +443,7 @@ static void patch_table(interpreter &in,
         {
             if (!m.is_virtual)
                 continue;
-            auto const slot = static_cast<std::size_t>(m.slot) + vtable_header;
+            auto const slot = static_cast<std::size_t>(m.slot) + header;
 
             if (m.type == fn_kind::destructor)
             {
@@ -363,9 +478,7 @@ static void patch_table(interpreter &in,
                 }));
             table.words[slot] = out.closures.back()->code();
         }
-        c = c->cls->primary < 0
-                ? nullptr
-                : c->cls->bases[static_cast<std::size_t>(c->cls->primary)].type.get();
+        c = c->cls->primary;
     }
     out.tables.push_back(std::move(table));
 }
@@ -375,26 +488,16 @@ static void patch_all(interpreter &in,
                       obj::type_object *native,
                       ctype const &layout,
                       std::size_t offset,
-                      bool own_table,
+                      bool is_virtual,
                       obj::struct_object const &self,
                       patched_vtables &out)
 {
     if (!layout.cls || !layout.cls->has_vptr)
         return;
-    if (own_table)
-        patch_table(in, type, native, layout, offset, self, out);
-    for (std::size_t i = 0; i < layout.cls->bases.size(); ++i)
-    {
-        auto const &b = layout.cls->bases[i];
-        patch_all(in,
-                  type,
-                  native,
-                  *b.type,
-                  offset + b.offset,
-                  static_cast<int>(i) != layout.cls->primary,
-                  self,
-                  out);
-    }
+    patch_table(in, type, native, layout, offset, is_virtual, self, out);
+    for (auto const &b : layout.cls->bases)
+        if (!b.is_virtual)
+            patch_all(in, type, native, *b.type, offset + b.offset, false, self, out);
 }
 
 void install_vtable(interpreter &in, obj::struct_object &self)
@@ -414,12 +517,14 @@ void install_vtable(interpreter &in, obj::struct_object &self)
     if (!tables)
     {
         tables = std::make_shared<patched_vtables>();
-        patch_all(in, type, native, *native->layout, 0, true, self, *tables);
+        patch_all(in, type, native, *native->layout, 0, false, self, *tables);
+        for (auto const &b : native->layout->cls->vbases)
+            patch_all(in, type, native, *b.type, b.offset, true, self, *tables);
         type->native_data = tables;
     }
     for (auto const &t : tables->tables)
     {
-        auto *methods = t.words.data() + vtable_header;
+        auto *methods = t.words.data() + t.header;
         std::memcpy(self.data + t.offset, &methods, sizeof methods);
     }
 }

@@ -95,7 +95,7 @@ static long long read_integer(void const *src, c_kind kind)
 
 /** the C type of a value when nobody tells us which one it should be: variadic functions,
  *  void pointers... */
-static ctype_ref natural_type(object_ref const &v)
+ctype_ref natural_type(object_ref const &v)
 {
     switch (v->kind())
     {
@@ -188,7 +188,7 @@ static void *to_pointer(ctype const &type, object_ref const &v, conversion &conv
         auto &p = static_cast<obj::pointer_object &>(*v);
         conv.objects.push_back(v);
         if (p.address && elem->is_struct() && p.elem->is_struct() && p.elem != elem)
-            if (auto off = base_offset(*p.elem, *elem))
+            if (auto off = base_offset(*p.elem, *elem, p.address))
                 return static_cast<std::byte *>(p.address) + *off;
         return p.address;
     }
@@ -199,7 +199,7 @@ static void *to_pointer(ctype const &type, object_ref const &v, conversion &conv
         conv.objects.push_back(v);
         if (s.layout && elem->is_struct())
         {
-            if (auto off = base_offset(*s.layout, *elem))
+            if (auto off = base_offset(*s.layout, *elem, s.data))
                 return s.data + *off;
             panic("expected a {}, got {}", type.declare(), v->type()->name);
         }
@@ -336,7 +336,7 @@ static void struct_to_c(void *dst, ctype const &type, object_ref const &v, conve
             });
         return;
     }
-    if (!type.complete)
+    if (!type.complete && !complete_type(const_cast<ctype &>(type)))
         panic("{} is an incomplete type", type.declare());
 
     if (auto *p = as<obj::pointer_object>(v); p && p->address && p->elem.get() == &type)
@@ -348,9 +348,9 @@ static void struct_to_c(void *dst, ctype const &type, object_ref const &v, conve
     if (auto *s = as<obj::struct_object>(v))
     {
         if (s->layout)
-            if (auto off = base_offset(*s->layout, type))
+            if (auto off = base_offset(*s->layout, type, s->data))
             {
-                if (type.by_address)
+                if (type.by_address && !conv.copied_by_callee)
                     panic("{} can't be copied, pass it by pointer or reference", type.name);
                 std::memcpy(dst, s->data + *off, type.size);
                 conv.objects.push_back(v);
@@ -775,6 +775,33 @@ void *function_pointer(object_ref const &fn, std::shared_ptr<signature> const &s
     return code;
 }
 
+void run_native(interpreter &in, std::function<void()> const &fn)
+{
+    std::string error;
+    bool failed = false;
+    {
+        interpreter::unlock unlocked{in};
+        errno = 0;
+        try
+        {
+            fn();
+        }
+        catch (std::exception const &e)
+        {
+            failed = true;
+            error = e.what();
+        }
+        catch (...)
+        {
+            failed = true;
+            error = "unknown C++ (or Objective-C) exception";
+        }
+        in.last_errno = errno;
+    }
+    if (failed)
+        panic("{}", error);
+}
+
 object_ref call_c(interpreter &in,
                   cpp_function const &fn,
                   void *address,
@@ -796,7 +823,9 @@ object_ref call_c(interpreter &in,
               required == 1 ? "" : "s",
               args.size());
 
+    bool const compiled = !address && fn.glue;
     conversion conv;
+    conv.copied_by_callee = compiled;
     std::vector<ctype const *> types;
     std::vector<void *> values;
     std::vector<ctype_ref> extra;
@@ -825,6 +854,8 @@ object_ref call_c(interpreter &in,
         if (i >= count)
             extra.push_back(natural_type(v));
         auto const &type = i < count ? sig.params[i] : extra.back();
+        if (type->is_struct())
+            complete_type(*type);
         auto *mem = conv.allocate(type->size);
         try
         {
@@ -837,6 +868,12 @@ object_ref call_c(interpreter &in,
         types.push_back(type.get());
         values.push_back(mem);
     }
+
+    if (sig.ret->is_struct())
+        complete_type(*sig.ret);
+    else if (sig.ret->is_pointer() && sig.ret->elem->is_struct() &&
+             (sig.ret->ref != ctype::ref_kind::none || sig.ret->elem->name.ends_with('>')))
+        complete_type(*sig.ret->elem);
 
     /** structs are written directly in their new object */
     std::shared_ptr<obj::struct_object> result_struct;
@@ -851,30 +888,15 @@ object_ref call_c(interpreter &in,
     else
         ret = conv.allocate(sig.ret->size);
 
-    std::string error;
-    bool failed = false;
     auto const fixed = count + prefix.size();
-    {
-        interpreter::unlock unlocked{in};
-        errno = 0;
-        try
-        {
-            call(address, *sig.ret, types, fixed, sig.variadic, values.data(), ret);
-        }
-        catch (std::exception const &e)
-        {
-            failed = true;
-            error = e.what();
-        }
-        catch (...)
-        {
-            failed = true;
-            error = "unknown C++ (or Objective-C) exception";
-        }
-        in.last_errno = errno;
-    }
-    if (failed)
-        panic("{}", error);
+    run_native(in,
+               [&]
+               {
+                   if (compiled)
+                       fn.glue(values.data(), ret);
+                   else
+                       call(address, *sig.ret, types, fixed, sig.variadic, values.data(), ret);
+               });
 
     if (sig.ret->is_std_string)
         conv.cleanup.push_back(
@@ -888,10 +910,8 @@ object_ref call_c(interpreter &in,
 
     if (result_struct)
     {
-        if (sig.ret->cls)
-            for (auto const &m : sig.ret->cls->methods)
-                if (m.type == cpp_function::kind::destructor && m.address)
-                    result_struct->destructor = reinterpret_cast<void (*)(void *)>(m.address);
+        if (auto destroy = find_destructor(sig.ret, nullptr))
+            result_struct->destructor = destroy;
         return result_struct;
     }
     auto result = from_c(ret, sig.ret);
@@ -908,11 +928,10 @@ object_ref make_c_function(cpp_function fn, std::shared_ptr<library> lib)
     f.is_static = true;
     f.native = [fn = std::move(fn), lib](interpreter &in, object_ref const &, args_t const &args) mutable
     {
-        if (!fn.address && lib)
-            fn.address = lib->find(fn.symbol);
-        if (!fn.address)
+        auto *address = resolve(fn, lib);
+        if (!address && !fn.glue)
             panic("no symbol {} in library {}", fn.symbol, lib ? lib->name : "");
-        return call_c(in, fn, fn.address, {}, args);
+        return call_c(in, fn, address, {}, args);
     };
     return obj::make_object<obj::function_object>(std::move(f));
 }
@@ -927,7 +946,9 @@ obj::type_object *type_for(ctype_ref const &type)
     t->layout = type;
     t->is_extern = true;
     type->script_type = t;
-    if (type->cls && type->cls->is_class)
+    if (type->cls && type->cls->dynamic)
+        bind_dynamic(t, type);
+    else if (type->cls && type->cls->is_class)
         bind_class(t, type, nullptr);
     return t;
 }

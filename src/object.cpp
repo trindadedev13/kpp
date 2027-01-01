@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Aquiles Trindade
  */
+#include "kpp/ffi/cpp.hpp"
 #include "kpp/object.hpp"
 
 #include <array>
@@ -345,8 +346,10 @@ object_ref struct_object::get_property(symbol name)
         if (auto *v = slots->find(name))
             return *v;
     if (layout)
-        if (auto f = layout->find_field(name.str()))
+        if (auto f = layout->find_field(name.str(), data))
             return ffi::read_field(data, *f, shared_from_this());
+    if (layout && layout->cls && layout->cls->dynamic)
+        return ffi::dynamic_field(*this, name.str());
     return nullptr;
 }
 
@@ -359,11 +362,14 @@ bool struct_object::set_property(symbol name, object_ref value)
             return true;
         }
     if (layout)
-        if (auto f = layout->find_field(name.str()))
+        if (auto f = layout->find_field(name.str(), data))
         {
             keep_alive[name.str()] = ffi::write_field(data, *f, value);
             return true;
         }
+    if (layout && layout->cls && layout->cls->dynamic &&
+        ffi::set_dynamic_field(*this, name.str(), value))
+        return true;
     /** new fields can be added at any time, unless it's just C memory */
     if (type()->is_extern)
         return false;
@@ -384,7 +390,12 @@ std::vector<std::string> struct_object::list_properties() const
 {
     std::vector<std::string> out;
     if (layout)
+    {
         list_fields(*layout, out);
+        if (layout->cls)
+            for (auto const &b : layout->cls->vbases)
+                list_fields(*b.type, out);
+    }
     for (auto &name : object::list_properties())
         out.push_back(std::move(name));
     return out;
@@ -426,7 +437,7 @@ bool pointer_object::set_property(symbol name, object_ref v)
     {
         if (!address)
             panic("null pointer dereference");
-        if (auto f = elem->find_field(name.str()))
+        if (auto f = elem->find_field(name.str(), address))
         {
             auto *base = static_cast<std::byte *>(address);
             keep_alive[f->offset] = ffi::write_field(base, *f, v);

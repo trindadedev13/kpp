@@ -221,7 +221,7 @@ They're searched in the folder of the file, the current one, `-I`, `KPP_PATH`, a
 
 ## C
 
-The easiest way is including the header. It needs a C compiler (`cc`, or `$CC`), used only to
+The easiest way is including the header. It needs a C compiler (`cc`, or `$CC`), to
 preprocess it:
 
 ```kpp
@@ -229,6 +229,9 @@ let c = @cinclude("stdio.h")           // the symbols are in the program itself
 let ray = @cinclude("raylib.h", "raylib")
 c::printf("%d\n", 42)
 ```
+
+Functions that only exist in the header (`static inline`) work too, with a C++ compiler. See
+[below](#templates-inline-functions-and-the-standard-library).
 
 Or write the declarations, which doesn't need a compiler. `kpp bindgen` generates this from a header:
 
@@ -319,9 +322,50 @@ struct square : lib::geo::shape
 end
 ```
 
-The library must be compiled for the Itanium ABI (GCC and Clang). Inline functions and templates
-aren't in the library, so they can't be called. Virtual inheritance isn't supported, and from the
-standard library only `std::string` is converted.
+### Templates, inline functions and the standard library
+
+They don't exist in the library, so `kpp` compiles what you use, the first time that you use it, with
+your C++ compiler (`c++`, or `$CXX`). The result stays in a cache (`~/.cache/kpp`, or `$KPP_CACHE`),
+so the next runs are fast and only need the compiler again when something changes.
+
+```kpp
+let lib = @cinclude("shapes.hpp")
+
+lib::biggest(3, 9)                      // the types come from the arguments
+lib::biggest["double"](1, 2.5)          // or are chosen: biggest<double>(1, 2.5)
+let box = lib::box["int"]::new(5)       // box<int>
+let pair = lib::pair["int", "std::string"](1, "one")
+
+let std = @cinclude("vector").std
+let v = std::vector["int"]([3, 1, 2])
+v.push_back(10)
+v[0] = 7
+for x in v
+  println(x)
+end
+println(v.size(), v.to_array())
+```
+
+C++ can be written in the same file:
+
+```kpp
+let code = @cppdef("
+  #include <algorithm>
+  template <class C, class F>
+  void sort_by(C &c, F f) { std::sort(c.begin(), c.end(), f); }
+")
+code::sort_by(v, work(a: int, b: int) -> bool { a > b })
+```
+
+- The first call of each function, with each combination of types, takes some tenths of a second.
+- Functions given to templates need the types of their parameters, as above.
+- Structs can inherit from any class of a header (also with virtual inheritance), but not from
+  templates.
+- Where programs can't run compiled code that they've created, like iOS, only what's in the libraries
+  can be used. It's the same for programs made by `kpp build` in a computer without a compiler.
+
+The library must be compiled for the Itanium ABI (GCC and Clang), and the compiler in `$CXX` must use
+the same C++ library as `kpp`.
 
 ## Objective-C
 

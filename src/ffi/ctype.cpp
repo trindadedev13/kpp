@@ -159,21 +159,6 @@ ctype_ref new_struct(std::string name, bool is_union)
     return t;
 }
 
-std::optional<field_desc> ctype::find_field(std::string_view field) const
-{
-    for (auto const &f : fields)
-        if (f.name == field)
-            return f;
-    for (auto const &f : fields)
-        if (f.name.empty() && f.type->is_struct())
-            if (auto inner = f.type->find_field(field))
-            {
-                inner->offset += f.offset;
-                return inner;
-            }
-    return {};
-}
-
 std::size_t compute_layout(ctype &type, std::size_t start, std::size_t start_align)
 {
     /** counted in bits, because of bit-fields */

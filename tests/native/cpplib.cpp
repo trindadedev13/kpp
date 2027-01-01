@@ -103,6 +103,18 @@ int both::id() const
     return base_id + 100;
 }
 
+element::element(int t) : tag(t) {}
+element::~element() = default;
+int element::weight() const { return tag; }
+solid::solid() : element(1) {}
+int solid::density() const { return sides * 2; }
+colored::colored() : element(2) {}
+int colored::color() const { return tag + 1; }
+gem::gem() : element(30) {}
+int gem::weight() const { return tag * 2; }
+int weigh(element const &e) { return e.weight(); }
+int weigh_solid(solid const &s) { return s.weight() + s.density(); }
+
 std::string report(shape const &s)
 {
     return "[" + s.describe() + "]";

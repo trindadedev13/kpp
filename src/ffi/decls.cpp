@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Aquiles Trindade
  */
 #include "kpp/ffi/decls.hpp"
+#include "kpp/ffi/glue.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -102,6 +103,7 @@ static std::vector<c_token> tokenize_c(std::string const &src)
             (c == '.' && std::isdigit(static_cast<unsigned char>(at(i + 1)))))
         {
             while (std::isalnum(static_cast<unsigned char>(at(i))) || at(i) == '.' ||
+                   (at(i) == '\'' && std::isalnum(static_cast<unsigned char>(at(i + 1)))) ||
                    ((at(i) == '+' || at(i) == '-') && std::strchr("eEpP", at(i - 1)) &&
                     !(src[start] == '0' && (at(start + 1) | 32) == 'x' && (at(i - 1) | 32) == 'e')))
                 i++;
@@ -207,6 +209,7 @@ struct decl_parser
     declarations &out;
     macro_map const *macros = nullptr;
     int macro_depth = 0;
+    bool any_template = false;
 
     void parse_all()
     {
@@ -227,6 +230,8 @@ struct decl_parser
                     panic("{} (line {} of the declarations)", e.message, current().line);
                 m_scope = scope;
                 m_pos = start;
+                m_depth = 0;
+                recover();
                 skip_declaration();
             }
         }
@@ -296,6 +301,7 @@ private:
     bool m_c_linkage = false;
     std::unordered_map<std::string, long long> m_constants;
     int m_depth = 0;
+    std::unordered_set<std::string> m_dynamics;
 
     /** ---- tokens ---- */
 
@@ -367,13 +373,8 @@ private:
                     m_pos++;
                 return;
             }
-            if (is("{"))
-            {
-                skip_balanced();
-                accept(";");
-                return;
-            }
-            if (is("(") || is("["))
+            bool const body = is("{");
+            if (body || is("(") || is("["))
             {
                 /** unbalanced ones mean we've reached the end anyway */
                 try
@@ -384,20 +385,239 @@ private:
                 {
                     m_pos = m_tokens.size() - 1;
                 }
+                if (body)
+                {
+                    accept(";");
+                    return;
+                }
                 continue;
             }
             m_pos++;
         }
     }
 
-    /** <...>, assuming there are no comparisons inside */
+    /** ---- what we can't understand, but the compiler can ---- */
+
+    struct function_name
+    {
+        std::string name;
+        /** `inline int geo::shape::id()` is {"geo", "shape"} */
+        std::vector<std::string> qualifiers;
+        bool has_body = false;
+    };
+
+    /** the word before the parameters */
+    std::optional<function_name> find_function_name()
+    {
+        auto const start = m_pos;
+        struct restore
+        {
+            std::size_t &pos;
+            std::size_t old;
+            ~restore()
+            {
+                pos = old;
+            }
+        } guard{m_pos, start};
+
+        function_name f;
+        while (!at_end() && !is("{") && !is(";") && !is("=") && !is("}"))
+        {
+            if (is("<"))
+            {
+                skip_angles();
+                continue;
+            }
+            if (is("operator") || is("typedef") || is("using") || is("friend") || is("concept"))
+                return {};
+            if (is("[") || is("__attribute__") || is("alignas") || is("decltype") ||
+                is("noexcept") || is("explicit") || is("requires") || is("__declspec"))
+            {
+                m_pos += !is("[");
+                if (is("(") || is("["))
+                    skip_balanced();
+                continue;
+            }
+            if (is("(") && m_pos > start &&
+                m_tokens[m_pos - 1].type == c_token::kind::word)
+            {
+                auto at = m_pos - 1;
+                f.name = m_tokens[at].text;
+                while (at >= start + 2 && m_tokens[at - 1].text == "::" &&
+                       m_tokens[at - 2].type == c_token::kind::word)
+                {
+                    at -= 2;
+                    f.qualifiers.insert(f.qualifiers.begin(), m_tokens[at].text);
+                }
+                if (at > start && (m_tokens[at - 1].text == "~" || m_tokens[at - 1].text == "::"))
+                    return {};
+                while (!at_end() && !is("{") && !is(";") && !is("}"))
+                    if (is("("))
+                        skip_balanced();
+                    else
+                        m_pos++;
+                f.has_body = is("{");
+                return f;
+            }
+            m_pos++;
+        }
+        return {};
+    }
+
+    static bool is_reserved(std::string const &name)
+    {
+        return name.size() > 1 && name[0] == '_' &&
+               (name[1] == '_' || std::isupper(static_cast<unsigned char>(name[1])));
+    }
+
+    void add_dynamic(declarations::dynamic::kind kind, std::string const &name)
+    {
+        if (!options.unit || name.empty() || is_reserved(name))
+            return;
+        if (m_dynamics.insert(qualify(name)).second)
+            out.dynamics.push_back({kind, m_scope, name});
+    }
+
+    /** the declaration in this position is invalid for us */
+    void recover()
+    {
+        if (!options.cpp || !options.unit)
+            return;
+        auto const start = m_pos;
+        try
+        {
+            if (is("class") || is("struct"))
+            {
+                m_pos++;
+                skip_attributes();
+                if (is_word())
+                {
+                    auto const name = expect_word();
+                    accept("final");
+                    if (is("{") || is(":"))
+                        add_dynamic_class(name);
+                }
+            }
+            else if (auto f = find_function_name())
+            {
+                if (f->qualifiers.empty())
+                    add_dynamic(declarations::dynamic::kind::function, f->name);
+                else if (f->has_body)
+                    mark_defined(*f);
+            }
+        }
+        catch (decl_error const &)
+        {
+        }
+        m_pos = start;
+    }
+
+    void add_dynamic_class(std::string const &name)
+    {
+        auto t = types().find(qualify(name));
+        if (!t || !t->is_struct() || !t->cls)
+        {
+            t = new_class(name);
+            define_everywhere(name, t);
+        }
+        t->cls->bases.clear();
+        t->cls->methods.clear();
+        t->cls->is_class = false;
+        t->cls->dynamic = true;
+        t->fields.clear();
+        t->complete = false;
+        add_dynamic(declarations::dynamic::kind::class_, name);
+    }
+
+    /** an inline method written outside of its class */
+    void mark_defined(function_name const &f)
+    {
+        std::string full;
+        for (auto const &q : f.qualifiers)
+            full += (full.empty() ? "" : "::") + q;
+        auto t = find_type(full);
+        if (!t || !t->cls)
+            return;
+        bool const constructor = f.name == f.qualifiers.back();
+        for (auto &m : t->cls->methods)
+            if (constructor ? m.type == cpp_function::kind::constructor : m.source == f.name)
+                m.has_body = true;
+    }
+
+    ctype_ref new_class(std::string const &name, bool is_union = false) const
+    {
+        auto t = new_struct(qualify(name), is_union);
+        t->cls = std::make_shared<cpp_class>();
+        t->cls->path = make_path(name);
+        t->cls->unit = options.unit;
+        return t;
+    }
+
+    /** the scope without the inline namespaces */
+    std::string visible_name(std::string const &name) const
+    {
+        std::string full;
+        declarations::scope_path path;
+        for (auto const &s : m_scope)
+        {
+            path.push_back(s);
+            if (!out.inline_scopes.contains(path))
+                full += s + "::";
+        }
+        return full + name;
+    }
+
+    void define_everywhere(std::string const &name, ctype_ref const &type)
+    {
+        types().define(qualify(name), type);
+        if (!out.inline_scopes.empty())
+            if (auto visible = visible_name(name); visible != qualify(name))
+                types().define(visible, type);
+    }
+
+    /** `template <...>` was already consumed */
+    void parse_template()
+    {
+        while (accept("template"))
+            if (is("<"))
+                skip_angles();
+        if (is("class") || is("struct") || is("union"))
+        {
+            m_pos++;
+            skip_attributes();
+            if (is_word())
+            {
+                m_templates.insert(qualify(current().text));
+                m_templates.insert(visible_name(current().text));
+                add_dynamic(declarations::dynamic::kind::class_template, current().text);
+            }
+        }
+        else if (is("using") && current(1).type == c_token::kind::word && is("=", 2))
+        {
+            m_templates.insert(qualify(current(1).text));
+            m_templates.insert(visible_name(current(1).text));
+            add_dynamic(declarations::dynamic::kind::class_template, current(1).text);
+        }
+        else if (!is("concept"))
+            if (auto f = find_function_name(); f && f->qualifiers.empty())
+                add_dynamic(declarations::dynamic::kind::function, f->name);
+        skip_declaration();
+    }
+
+    /** <...> */
     void skip_angles()
     {
         int depth = 0;
         do
         {
-            if (at_end())
+            if (at_end() || is(";"))
                 fail("unbalanced '<'");
+            /** `<` can only be a comparison inside of parentheses */
+            if (is("(") || is("{") || is("["))
+            {
+                skip_balanced();
+                continue;
+            }
             if (is("<"))
                 depth++;
             else if (is(">"))
@@ -493,7 +713,7 @@ private:
 
     void define_type(std::string const &name, ctype_ref type)
     {
-        types().define(qualify(name), type);
+        define_everywhere(name, type);
         for (auto &t : out.types)
             if (t.name == name && t.scope == m_scope)
             {
@@ -562,6 +782,7 @@ private:
             auto t = new_struct(full);
             t->cls = std::make_shared<cpp_class>();
             t->cls->path = std::move(path);
+            t->cls->unit = options.unit;
             types().define(full, t);
             return t;
         }
@@ -572,6 +793,8 @@ private:
     std::unordered_set<std::string> m_templates;
     bool is_template_name(std::string const &name) const
     {
+        if (any_template)
+            return true;
         for (auto n = m_scope.size() + 1; n-- > 0;)
             if (m_templates.contains(join(n, name)))
                 return true;
@@ -709,15 +932,10 @@ private:
         }
         if (!type)
         {
-            type = new_struct(options.cpp ? qualify(name) : name, is_union);
-            if (options.cpp)
-            {
-                type->cls = std::make_shared<cpp_class>();
-                type->cls->path = make_path(name);
-            }
+            type = options.cpp ? new_class(name, is_union) : new_struct(name, is_union);
             if (!name.empty())
             {
-                types().define(qualify(tag), type);
+                define_everywhere(tag, type);
                 /** `struct foo` is just `foo` for the language */
                 if (!options.cpp && !types().find(name))
                     types().define(name, type);
@@ -810,6 +1028,13 @@ private:
         return type;
     }
 
+    /** the classes of the library aren't worth the time of the compiler until they're used */
+    bool is_standard_scope() const
+    {
+        return !m_scope.empty() &&
+               (m_scope[0] == "std" || m_scope[0] == "__gnu_cxx" || is_reserved(m_scope[0]));
+    }
+
     void add_field(ctype &type, specifiers const &spec, declarator d)
     {
         unsigned bits = 0;
@@ -822,6 +1047,9 @@ private:
                 fail("zero sized bit-fields aren't supported");
             bits = static_cast<unsigned>(width);
         }
+        /** std::vector<int>: the compiler knows its size */
+        if (d.type->is_struct() && !d.type->complete && !is_standard_scope())
+            complete_type(*d.type);
         if (d.type->kind == c_kind::function || d.type->kind == c_kind::void_ ||
             (d.type->is_struct() && !d.type->complete))
             fail(std::format("field {} has an invalid type", d.name));
@@ -1036,6 +1264,7 @@ private:
 
     void parse_class_body(ctype_ref const &type, std::string const &name, bool is_private)
     {
+        m_access = is_private ? access_kind::private_ : access_kind::public_;
         auto &cls = *type->cls;
         cls.is_class = true;
         cls.bases.clear();
@@ -1046,16 +1275,16 @@ private:
         {
             do
             {
-                while (accept("public") || accept("private") || accept("protected"))
-                    ;
-                if (is("virtual"))
-                    fail("virtual inheritance isn't supported");
+                bool is_virtual = false;
+                while (is("public") || is("private") || is("protected") || is("virtual"))
+                {
+                    is_virtual |= is("virtual");
+                    m_pos++;
+                }
                 auto base = parse_named_type();
                 if (!base || !base->is_struct() || !base->complete)
                     fail(std::format("unknown base class '{}'", current().text));
-                if (is("virtual"))
-                    fail("virtual inheritance isn't supported");
-                cls.bases.push_back({base, 0});
+                cls.bases.push_back({base, 0, is_virtual});
                 pod = false;
             } while (accept(","));
         }
@@ -1078,24 +1307,71 @@ private:
             if ((is("public") || is("private") || is("protected")) && is(":", 1))
             {
                 is_private = !is("public");
+                m_access = is("public")      ? access_kind::public_
+                           : is("protected") ? access_kind::protected_
+                                             : access_kind::private_;
                 m_pos += 2;
                 continue;
             }
             if (accept(";"))
                 continue;
-            if (is("using") || is("friend") || is("template") || is("static_assert"))
+            if (is("using") && is(name, 3) && is(";", 4))
+                add_dynamic_method(cls, "initialize"); // using base::base
+            if (is("template"))
+            {
+                while (accept("template"))
+                    if (is("<"))
+                        skip_angles();
+                if (auto f = find_function_name(); f && !is("class") && !is("struct"))
+                    add_dynamic_method(cls, f->name == name ? "initialize" : f->name);
+                skip_declaration();
+                continue;
+            }
+            if (is("using") || is("friend") || is("static_assert"))
             {
                 skip_declaration();
                 continue;
             }
-            parse_member(type, name, is_private, pod);
+            auto const start = m_pos;
+            auto const access = m_access;
+            try
+            {
+                parse_member(type, name, is_private, pod);
+            }
+            catch (decl_error const &)
+            {
+                /** methods with types that we don't know don't change the memory of the object */
+                m_pos = start;
+                m_access = access;
+                auto f = options.unit ? find_function_name() : std::nullopt;
+                if (!f || is("virtual") || !f->qualifiers.empty())
+                    throw;
+                add_dynamic_method(cls, f->name == name ? "initialize" : f->name);
+                skip_declaration();
+            }
         }
+        /** the constructor without arguments only needs to be known if there are others */
+        bool const others = std::any_of(cls.methods.begin(),
+                                        cls.methods.end(),
+                                        [](auto const &m)
+                                        {
+                                            return m.type == cpp_function::kind::constructor &&
+                                                   !m.is_defaulted;
+                                        });
+        std::erase_if(cls.methods,
+                      [&](auto const &m)
+                      {
+                          return m.type == cpp_function::kind::constructor && m.is_defaulted &&
+                                 !(others && m.sig->params.empty());
+                      });
         skip_attributes();
 
         for (auto &m : cls.methods)
         {
             if (m.type != cpp_function::kind::constructor &&
                 m.type != cpp_function::kind::destructor)
+                continue;
+            if (m.is_defaulted && !m.is_virtual)
                 continue;
             pod = false;
             bool const copy = m.type == cpp_function::kind::constructor &&
@@ -1105,7 +1381,18 @@ private:
             if (m.type == cpp_function::kind::destructor || copy)
                 type->by_address = true;
         }
-        layout_class(type, pod);
+        layout_class(*type, pod);
+    }
+
+    access_kind m_access = access_kind::public_;
+
+    void add_dynamic_method(cpp_class &cls, std::string const &name)
+    {
+        if (!options.unit || m_access != access_kind::public_)
+            return;
+        auto &list = cls.dynamic_methods;
+        if (std::find(list.begin(), list.end(), name) == list.end())
+            list.push_back(name);
     }
 
     /** consumes `const noexcept override = 0 { ... }` */
@@ -1127,16 +1414,20 @@ private:
             else if (accept("="))
             {
                 if (accept("default"))
-                    defaulted = true;
+                    defaulted = fn.has_body = true;
                 else if (accept("delete"))
                     fn.is_deleted = true;
                 else
+                {
+                    fn.is_pure = true;
                     m_pos++; // 0
+                }
             }
             else if (accept("->"))
                 fail("trailing return types aren't supported");
             else if (is("{") || is(":"))
             {
+                fn.has_body = true;
                 while (!is("{"))
                 {
                     if (is("("))
@@ -1164,6 +1455,8 @@ private:
     {
         auto &cls = *type->cls;
         fn.owner = type.get();
+        fn.source = source_name;
+        fn.access = m_access;
         auto path = cls.path;
         path.push_back({source_name, {}});
         switch (fn.type)
@@ -1219,8 +1512,8 @@ private:
             fn.name = "initialize";
             finish_special();
             pod = false;
-            if (!defaulted)
-                add_method(type, std::move(fn), name);
+            fn.is_defaulted = defaulted;
+            add_method(type, std::move(fn), name);
             return;
         }
         if (is("~"))
@@ -1229,8 +1522,8 @@ private:
             fn.type = cpp_function::kind::destructor;
             fn.name = "~" + name;
             finish_special();
-            if (!defaulted || fn.is_virtual)
-                add_method(type, std::move(fn), fn.name);
+            fn.is_defaulted = defaulted;
+            add_method(type, std::move(fn), "~" + name);
             return;
         }
         m_pos = start;
@@ -1285,6 +1578,7 @@ private:
             }
             add_field(*type, spec, d);
             pod &= !is_private;
+            type->cls->has_default_values |= is("=") || is("{");
             /** the default value only matters for the constructors */
             if (accept("="))
                 while (!is(",") && !is(";") && !at_end())
@@ -1293,101 +1587,6 @@ private:
                 skip_balanced();
         } while (accept(","));
         expect(";");
-    }
-
-    static void layout_class(ctype_ref const &type, bool pod)
-    {
-        auto &cls = *type->cls;
-        auto own = std::move(type->fields);
-        type->fields.clear();
-
-        cls.primary = -1;
-        for (std::size_t i = 0; i < cls.bases.size(); ++i)
-        {
-            auto const &base = *cls.bases[i].type;
-            type->by_address |= base.by_address;
-            if (cls.primary < 0 && base.cls && base.cls->has_vptr)
-                cls.primary = static_cast<int>(i);
-        }
-        for (auto const &f : own)
-        {
-            auto const *t = f.type.get();
-            while (t->kind == c_kind::array)
-                t = t->elem.get();
-            type->by_address |= t->by_address;
-            pod &= !(t->is_struct() && t->cls && t->cls->is_class && t->by_address);
-        }
-
-        bool has_virtual = false;
-        cls.slots = 0;
-        if (cls.primary >= 0)
-            cls.slots = cls.bases[static_cast<std::size_t>(cls.primary)].type->cls->slots;
-        for (auto &m : cls.methods)
-        {
-            /** `virtual` is implicit when it overrides something, in any base */
-            for (auto const &b : cls.bases)
-                if (!m.is_virtual && b.type->cls)
-                {
-                    cpp_class probe;
-                    probe.bases.push_back(b);
-                    probe.primary = 0;
-                    m.is_virtual = find_overridden(probe, m) != nullptr;
-                }
-            if (!m.is_virtual)
-                continue;
-            has_virtual = true;
-            if (auto *over = find_overridden(cls, m))
-                m.slot = over->slot;
-            else
-            {
-                m.slot = cls.slots;
-                cls.slots += m.type == cpp_function::kind::destructor ? 2 : 1;
-            }
-        }
-        /** a copy could change its dynamic type, so the vtable makes it non trivial */
-        cls.has_vptr = has_virtual || cls.primary >= 0;
-        type->by_address |= cls.has_vptr;
-
-        std::size_t size = 0;
-        std::size_t align = 1;
-        if (cls.primary < 0 && cls.has_vptr)
-        {
-            type->fields.push_back({"<vtable>", builtin("pointer"), 0, 0, 0});
-            size = sizeof(void *);
-            align = alignof(void *);
-        }
-        auto place_base = [&](cpp_class::base_class &b)
-        {
-            bool const empty = b.type->fields.empty();
-            auto const base_size =
-                b.type->cls && b.type->cls->is_class ? b.type->cls->data_size : b.type->size;
-            b.offset = empty ? 0 : align_up(size, b.type->align);
-            align = std::max(align, b.type->align);
-            if (!empty)
-                size = b.offset + base_size;
-            type->fields.push_back({"", b.type, b.offset, 0, 0});
-        };
-        if (cls.primary >= 0)
-            place_base(cls.bases[static_cast<std::size_t>(cls.primary)]);
-        for (std::size_t i = 0; i < cls.bases.size(); ++i)
-            if (static_cast<int>(i) != cls.primary)
-                place_base(cls.bases[i]);
-
-        ctype layout = *type;
-        layout.fields = std::move(own);
-        auto const data = compute_layout(layout, size, align);
-        for (auto &f : layout.fields)
-            type->fields.push_back(std::move(f));
-        type->align = layout.align;
-        type->size = std::max<std::size_t>(layout.size, 1);
-        type->complete = true;
-        cls.data_size = pod ? type->size : data;
-        /** empty bases aren't fields: they don't exist in memory */
-        std::erase_if(type->fields,
-                      [](field_desc const &f)
-                      {
-                          return f.name.empty() && f.type->is_struct() && f.type->fields.empty();
-                      });
     }
 
     /** ---- declarations ---- */
@@ -1428,9 +1627,10 @@ private:
         }
         if (options.cpp)
         {
-            accept("inline");
+            bool const is_inline = accept("inline");
             if (accept("namespace"))
             {
+                skip_attributes();
                 std::size_t scopes = 0;
                 while (is_word())
                 {
@@ -1441,6 +1641,9 @@ private:
                 }
                 if (scopes == 0)
                     fail("anonymous namespaces have no symbols");
+                skip_attributes();
+                if (is_inline)
+                    out.inline_scopes.insert(m_scope);
                 if (is("=")) // alias
                 {
                     m_scope.resize(m_scope.size() - scopes);
@@ -1453,13 +1656,7 @@ private:
             }
             if (is("template"))
             {
-                /** only the name matters, for types like Box<int> * */
-                m_pos++;
-                if (is("<"))
-                    skip_angles();
-                if ((is("class") || is("struct")) && current(1).type == c_token::kind::word)
-                    m_templates.insert(qualify(current(1).text));
-                skip_declaration();
+                parse_template();
                 return;
             }
             if (accept("using"))
@@ -1538,10 +1735,14 @@ private:
 
     void add_function(specifiers const &spec, declarator d)
     {
-        /** static (and inline C) functions have no symbol */
-        if (spec.is_static)
+        /** static functions have no symbol, but they can be compiled */
+        bool const has_body = is("{");
+        if (spec.is_static && !(has_body && options.unit))
             return;
         cpp_function fn;
+        fn.is_local = spec.is_static;
+        fn.has_body = has_body;
+        fn.source = qualify(d.name);
         fn.name = d.name;
         fn.sig = d.type->sig;
         fn.defaults = std::move(d.defaults);
@@ -1560,6 +1761,14 @@ private:
                 fn.name = op->name;
             }
             fn.symbol = mangle_function(make_path(d.name), fn, op ? op->mangled : nullptr);
+        }
+        if (has_body && options.unit && !fn.sig->variadic && !is_standard_scope() &&
+            !is_reserved(d.name))
+        {
+            fn.unit = options.unit;
+            fn.unit_index = static_cast<int>(options.unit->functions.size());
+            options.unit->functions.push_back(fn);
+            options.unit->functions.back().unit = nullptr; // it'd own itself
         }
         out.functions.push_back({m_scope, std::move(fn)});
     }
@@ -1854,6 +2063,7 @@ private:
 
     static const_value number(std::string text)
     {
+        std::erase(text, '\''); // 1'000'000
         bool const hex = text.size() > 2 && text[0] == '0' && (text[1] | 32) == 'x';
         char *end = nullptr;
         if (text.find('.') != std::string::npos ||
@@ -1877,6 +2087,7 @@ private:
 declarations parse_declarations(std::string const &source, parse_options options)
 {
     declarations out;
+    out.unit = options.unit;
     decl_parser{tokenize_c(source), options, out}.parse_all();
     return out;
 }
@@ -1944,6 +2155,22 @@ ctype_ref parse_type(std::string const &text)
     catch (decl_error const &e)
     {
         panic("invalid C type '{}': {}", text, e.message);
+    }
+}
+
+ctype_ref parse_cpp_type(std::string const &text, std::shared_ptr<cpp_unit> unit)
+{
+    declarations ignored;
+    decl_parser p{tokenize_c(text), {.cpp = true, .unit = std::move(unit)}, ignored};
+    /** everything here is a name of C++, including its own templates */
+    p.any_template = true;
+    try
+    {
+        return p.parse_single_type();
+    }
+    catch (decl_error const &)
+    {
+        return nullptr;
     }
 }
 

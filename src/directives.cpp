@@ -4,17 +4,13 @@
  */
 #include <algorithm>
 #include <cstdlib>
-#include <fstream>
-#include <spawn.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include "kpp/ffi/decls.hpp"
+#include "kpp/ffi/glue.hpp"
 #include "kpp/ffi/marshal.hpp"
 #include "kpp/ffi/objc.hpp"
 #include "kpp/interpreter.hpp"
-
-extern char **environ;
 
 namespace kpp
 {
@@ -148,17 +144,33 @@ object_ref interpreter::bind_declarations(ffi::declarations const &decls,
     auto root = obj::make_object<obj::module_object>(name, m_builtins);
 
     /** a namespace becomes a module, and the scope of a class is its own type */
-    auto define = [&](ffi::declarations::scope_path const &path, std::string const &key, object_ref v)
+    /** `inline namespace` is transparent */
+    auto visible = [&](ffi::declarations::scope_path const &full)
+    {
+        ffi::declarations::scope_path path, prefix;
+        for (auto const &part : full)
+        {
+            prefix.push_back(part);
+            if (!decls.inline_scopes.contains(prefix))
+                path.push_back(part);
+        }
+        return path;
+    };
+    auto define =
+        [&](ffi::declarations::scope_path const &scope, std::string const &key, object_ref v)
     {
         object_ref at = root;
-        for (auto const &part : path)
+        for (auto const &part : visible(scope))
         {
-            auto next = at->get_property(part);
-            if (!next || next->kind() == object_kind::function)
+            auto *type = as<obj::type_object>(at);
+            auto &values = type ? type->static_properties
+                                : static_cast<obj::module_object &>(*at).globals->values;
+            auto *found = values.find(part);
+            auto next = found ? *found : nullptr;
+            if (!next || (next->kind() != object_kind::type && next->kind() != object_kind::module))
             {
-                auto module = obj::make_object<obj::module_object>(part, m_builtins);
-                static_cast<obj::module_object &>(*at).globals->values.set(part, module);
-                next = module;
+                next = obj::make_object<obj::module_object>(part, m_builtins);
+                values.set(part, next);
             }
             at = next;
         }
@@ -186,14 +198,27 @@ object_ref interpreter::bind_declarations(ffi::declarations const &decls,
         if (inserted)
             groups.push_back({f.scope, {}});
         auto &fns = groups[it->second].second;
-        /** headers repeat prototypes */
-        if (std::none_of(fns.begin(),
-                         fns.end(),
-                         [&](auto const &other)
-                         {
-                             return other.symbol == f.fn.symbol;
-                         }))
+        /** headers repeat prototypes, and the code may come later */
+        auto same = std::find_if(fns.begin(),
+                                 fns.end(),
+                                 [&](auto const &other)
+                                 {
+                                     return other.symbol == f.fn.symbol;
+                                 });
+        if (same == fns.end())
             fns.push_back(f.fn);
+        else if (f.fn.unit && !same->unit)
+        {
+            auto defaults = same->defaults;
+            *same = f.fn;
+            if (std::any_of(defaults.begin(),
+                            defaults.end(),
+                            [](auto const &d)
+                            {
+                                return d.has_value();
+                            }))
+                same->defaults = std::move(defaults);
+        }
 
         /** Vec operator*(Vec, float) is also a method of Vec */
         if (f.fn.sig->params.empty() || f.fn.symbol == f.fn.name)
@@ -224,6 +249,25 @@ object_ref interpreter::bind_declarations(ffi::declarations const &decls,
                                : ffi::make_overloaded_function(std::move(fns), lib));
     }
 
+    /** the compiler chooses between all the functions with this name, not only the templates */
+    for (auto const &d : decls.dynamics)
+    {
+        std::string full;
+        for (auto const &part : visible(d.scope))
+            full += part + "::";
+        full += d.name;
+        using kind = ffi::declarations::dynamic::kind;
+        if (d.type == kind::class_)
+        {
+            auto *type = ffi::type_for(ffi::dynamic_type(decls.unit, full));
+            define(d.scope, d.name, type->shared_from_this());
+        }
+        else
+            define(d.scope,
+                   d.name,
+                   ffi::make_template(decls.unit, full, d.type == kind::class_template));
+    }
+
     for (auto const &v : decls.variables)
         define(v.scope,
                v.name,
@@ -250,47 +294,22 @@ object_ref interpreter::directive_declarations(ast::directive_expr const &expr)
     auto first = directive_text(*args.values[0]);
     auto source = args.values[1] ? directive_text(*args.values[1]) : std::exchange(first, "");
     m_state.pos = &expr.pos;
-    auto decls =
-        ffi::parse_declarations(source, {.cpp = expr.name == "cppdef", .lenient = false});
-    return bind_declarations(decls, first, first.empty() ? expr.name : first);
-}
+    bool const cpp = expr.name == "cppdef";
+    if (cpp && source.find("#include") != std::string::npos)
+        return bind_declarations(
+            ffi::read_source(source, {}, library_dirs()), first, first.empty() ? expr.name : first);
 
-/** runs a program without a shell, and returns what it printed */
-static std::string run_program(std::vector<std::string> const &command, int &status)
-{
-    int fds[2];
-    if (pipe(fds) != 0)
-        panic("can't create a pipe");
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
-    posix_spawn_file_actions_addclose(&actions, fds[0]);
-    posix_spawn_file_actions_addclose(&actions, fds[1]);
-
-    std::vector<char *> argv;
-    for (auto const &a : command)
-        argv.push_back(const_cast<char *>(a.c_str()));
-    argv.push_back(nullptr);
-
-    pid_t pid = 0;
-    status = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
-    close(fds[1]);
-
-    std::string out;
-    if (status == 0)
+    std::shared_ptr<ffi::cpp_unit> unit;
+    if (cpp)
     {
-        char buf[65536];
-        for (ssize_t n; (n = read(fds[0], buf, sizeof buf)) > 0;)
-            out.append(buf, static_cast<std::size_t>(n));
-        int result = 0;
-        waitpid(pid, &result, 0);
-        status = WIFEXITED(result) ? WEXITSTATUS(result) : 1;
+        unit = std::make_shared<ffi::cpp_unit>();
+        unit->code = "#include <cstddef>\n#include <cstdint>\n#include <memory>\n#include <string>\n"
+                     "#include <vector>\n" +
+                     source + "\n";
+        unit->flags = {"-std=gnu++20"};
     }
-    else
-        status = -1; // it doesn't exist
-    close(fds[0]);
-    return out;
+    auto decls = ffi::parse_declarations(source, {.cpp = cpp, .lenient = false, .unit = unit});
+    return bind_declarations(decls, first, first.empty() ? expr.name : first);
 }
 
 object_ref interpreter::directive_include(ast::directive_expr const &expr)
@@ -315,14 +334,80 @@ object_ref interpreter::directive_include(ast::directive_expr const &expr)
         ffi::read_header(header, flags, library_dirs()), lib, fs::path{header}.stem().string());
 }
 
+/** writes the code in a temporary file to use the compiler on it */
+struct temporary_source
+{
+    explicit temporary_source(std::string const &text)
+        : path{(fs::temp_directory_path() / "kpp-XXXXXX").string()}
+    {
+        int const fd = mkstemp(path.data());
+        if (fd < 0)
+            panic("can't create a temporary file");
+        bool const ok = write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+        close(fd);
+        if (!ok)
+            panic("can't write the temporary file");
+    }
+    ~temporary_source()
+    {
+        std::error_code ec;
+        fs::remove(path, ec);
+    }
+    temporary_source(temporary_source const &) = delete;
+    std::string path;
+};
+
+static ffi::declarations read_code(std::string const &code,
+                                   bool cpp,
+                                   std::vector<std::string> flags,
+                                   std::string const &what)
+{
+    temporary_source file{code};
+    auto is_standard = [](std::string const &f)
+    {
+        return f.starts_with("-std=");
+    };
+    if (cpp && std::none_of(flags.begin(), flags.end(), is_standard))
+        flags.push_back("-std=gnu++20");
+
+    auto preprocess = [&](std::vector<std::string> const &extra)
+    {
+        std::vector<std::string> args{"-E", "-P", "-x", cpp ? "c++" : "c"};
+        args.insert(args.end(), extra.begin(), extra.end());
+        args.insert(args.end(), flags.begin(), flags.end());
+        args.push_back(file.path);
+        int status = 0;
+        auto out = ffi::run_compiler(cpp, args, false, status);
+        if (status != 0)
+            panic("the {} compiler can't read {}", cpp ? "C++" : "C", what);
+        return out;
+    };
+    auto const source = preprocess({});
+    auto const macros = preprocess({"-dM"});
+
+    auto unit = std::make_shared<ffi::cpp_unit>();
+    unit->code = cpp ? code + "\n" : "extern \"C\" {\n" + code + "\n}\n";
+    /** the glue is always C++ */
+    if (!cpp)
+        std::erase_if(flags, is_standard);
+    unit->flags = std::move(flags);
+    unit->digest = ffi::digest_of(source + macros);
+
+    auto decls = ffi::parse_declarations(source, {.cpp = cpp, .lenient = true, .unit = unit});
+    ffi::parse_macros(macros, decls);
+    return decls;
+}
+
 ffi::declarations ffi::read_header(std::string const &header,
                                    std::vector<std::string> const &flags,
                                    std::vector<fs::path> const &dirs)
 {
     if (header.find_first_of("\n\"<>") != std::string::npos)
         panic("invalid header name");
+    /** the headers of the C++ library have no extension */
     bool const cpp = header.ends_with(".hpp") || header.ends_with(".hh") ||
-                     header.ends_with(".hxx") || header.ends_with(".H");
+                     header.ends_with(".hxx") || header.ends_with(".H") ||
+                     fs::path{header}.extension().empty();
 
     /** first the local files, then the ones from the system */
     std::string include = "<" + header + ">";
@@ -332,53 +417,17 @@ ffi::declarations ffi::read_header(std::string const &header,
             include = "\"" + fs::absolute(path).string() + "\"";
             break;
         }
+    return read_code("#include " + include, cpp, flags, header);
+}
 
-    std::string pattern = (fs::temp_directory_path() / "kpp-XXXXXX").string();
-    int const fd = mkstemp(pattern.data());
-    if (fd < 0)
-        panic("can't create a temporary file");
-    auto const text = "#include " + include + "\n";
-    bool const written = write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
-    close(fd);
-
-    std::vector<std::string> compilers;
-    if (char const *cc = std::getenv(cpp ? "CXX" : "CC"); cc && *cc)
-        compilers.push_back(cc);
-    for (auto const *name : {cpp ? "c++" : "cc", cpp ? "clang++" : "clang", cpp ? "g++" : "gcc"})
-        compilers.push_back(name);
-
-    auto preprocess = [&](std::vector<std::string> extra)
-    {
-        for (auto const &compiler : compilers)
-        {
-            std::vector<std::string> command{compiler, "-E", "-P", "-x", cpp ? "c++" : "c"};
-            command.insert(command.end(), extra.begin(), extra.end());
-            command.insert(command.end(), flags.begin(), flags.end());
-            command.push_back(pattern);
-            int status = 0;
-            auto out = run_program(command, status);
-            if (status == -1)
-                continue;
-            if (status != 0)
-            {
-                fs::remove(pattern);
-                panic("{} can't read {}", compiler, header);
-            }
-            return out;
-        }
-        fs::remove(pattern);
-        panic("@cinclude needs a C compiler, and none was found. Set CC, use @cdef, or generate "
-              "the declarations in another machine with `kpp bindgen`");
-    };
-    if (!written)
-        panic("can't write the temporary file");
-    auto const source = preprocess({});
-    auto const macros = preprocess({"-dM"});
-    fs::remove(pattern);
-
-    auto decls = parse_declarations(source, {.cpp = cpp, .lenient = true});
-    parse_macros(macros, decls);
-    return decls;
+ffi::declarations ffi::read_source(std::string const &source,
+                                   std::vector<std::string> const &flags,
+                                   std::vector<fs::path> const &dirs)
+{
+    auto all = flags;
+    for (auto const &dir : dirs)
+        all.push_back("-I" + fs::absolute(dir).string());
+    return read_code(source, true, std::move(all), "the code");
 }
 
 void interpreter::visit(ast::directive_expr const &expr)

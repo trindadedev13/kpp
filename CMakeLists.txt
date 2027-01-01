@@ -29,10 +29,13 @@ set(KPP_SOURCES
     src/c_api.cpp
     src/directives.cpp
     src/ffi/abi.cpp
+    src/ffi/class_layout.cpp
     src/ffi/cpp.cpp
     src/ffi/cpp_bridge.cpp
     src/ffi/ctype.cpp
     src/ffi/decls.cpp
+    src/ffi/dynamic.cpp
+    src/ffi/glue.cpp
     src/ffi/library.cpp
     src/ffi/marshal.cpp
     src/ffi/objc.cpp

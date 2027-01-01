@@ -77,6 +77,37 @@ public:
     int id() const override;
 };
 
+/** the same base by two ways */
+class element
+{
+public:
+    explicit element(int tag);
+    virtual ~element();
+    virtual int weight() const;
+    int tag;
+};
+class solid : public virtual element
+{
+public:
+    solid();
+    virtual int density() const;
+    int sides = 3;
+};
+class colored : public virtual element
+{
+public:
+    colored();
+    virtual int color() const;
+};
+class gem : public solid, public colored
+{
+public:
+    gem();
+    int weight() const override;
+};
+int weigh(element const &e);
+int weigh_solid(solid const &s);
+
 /** calls the virtual methods from C++ */
 std::string report(shape const &s);
 double total_area(std::vector<shape *> const &shapes);

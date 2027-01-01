@@ -304,6 +304,15 @@ parser::expr_ptr parser::parse_postfix()
             advance();
             restore nested{m_nesting, 1};
             auto index = parse_expr();
+            /** a[x, y] is a[[x, y]] */
+            if (check(tk::comma))
+            {
+                ast::exprs values;
+                values.push_back(std::move(index));
+                while (accept(tk::comma))
+                    values.push_back(parse_expr());
+                index = make_expr<ast::array_expr>(pos, std::move(values));
+            }
             expect(tk::close_bracket, "']' after the index");
             expr = make_expr<ast::index_access_expr>(pos, std::move(expr), std::move(index));
             break;

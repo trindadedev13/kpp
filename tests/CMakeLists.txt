@@ -14,7 +14,7 @@ endif()
 # clib has no optimization, to find errors in the arguments
 target_compile_options(clib PRIVATE -O0)
 
-set(native_tests c cpp plugin)
+set(native_tests c cpp plugin templates)
 
 # Objective-C needs Apple's runtime: objc_msgSend and ARC.
 # In Linux, tests/objc_gnustep.sh does the same with GNUstep
@@ -34,6 +34,9 @@ foreach(name ${native_tests})
     add_test(NAME native/${name}
         COMMAND kpp -I ${KPP_TEST_LIBS} ${CMAKE_CURRENT_SOURCE_DIR}/native/${name}.kpp
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/native)
+    # the code compiled by the test must be from this build
+    set_tests_properties(native/${name} PROPERTIES
+        ENVIRONMENT "KPP_CACHE=${CMAKE_CURRENT_BINARY_DIR}/cache")
 endforeach()
 
 add_executable(test_decls decls_test.cpp $<TARGET_OBJECTS:kpp_objects>)
@@ -62,5 +65,16 @@ if(Python3_FOUND)
         target_link_libraries(test_abi_${seed} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
         target_compile_options(test_abi_${seed} PRIVATE -w)
         add_test(NAME abi/${seed} COMMAND test_abi_${seed})
+
+        # random classes: layout, virtual bases and virtual tables
+        set(source ${CMAKE_CURRENT_BINARY_DIR}/class_fuzz_${seed}.cpp)
+        add_custom_command(OUTPUT ${source}
+            COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/class_fuzz.py 25 ${seed} > ${source}
+            DEPENDS class_fuzz.py)
+        add_executable(test_classes_${seed} ${source} $<TARGET_OBJECTS:kpp_objects>)
+        target_include_directories(test_classes_${seed} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+        target_link_libraries(test_classes_${seed} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+        target_compile_options(test_classes_${seed} PRIVATE -w -O0)
+        add_test(NAME classes/${seed} COMMAND test_classes_${seed})
     endforeach()
 endif()

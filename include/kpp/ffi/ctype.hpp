@@ -140,8 +140,8 @@ struct ctype
     }
 
     /** also looks inside of anonymous structs and base classes; the offset is from the start of
-     *  this type */
-    std::optional<field_desc> find_field(std::string_view name) const;
+     *  this type. Virtual bases need the address of the object */
+    std::optional<field_desc> find_field(std::string_view name, void const *object = nullptr) const;
     /** C source for a declaration of this type, "int (*name)(int)" */
     std::string declare(std::string const &name = "") const;
 };

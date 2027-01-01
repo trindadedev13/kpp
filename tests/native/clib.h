@@ -88,4 +88,10 @@ int run_callback(int v);
 
 #ifdef __cplusplus
 }
+/* only in the header */
+static inline int clib_square(int v)
+{
+    return v * v;
+}
+
 #endif

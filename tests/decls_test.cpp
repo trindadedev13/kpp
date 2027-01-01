@@ -152,7 +152,8 @@ int main()
     for (auto const &t : decls.types)
         if (t.type->cls)
             for (auto const &m : t.type->cls->methods)
-                check_symbol(m);
+                if (!m.is_defaulted)
+                    check_symbol(m);
     CHECK(symbols == 27);
 
     CHECK(parse_type("geo::Mixed")->size == sizeof(geo::Mixed));

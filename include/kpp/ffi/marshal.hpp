@@ -15,6 +15,7 @@
 
 #include "kpp/ffi/cpp.hpp"
 #include "kpp/ffi/ctype.hpp"
+#include "kpp/ffi/glue.hpp"
 #include "kpp/ffi/library.hpp"
 #include "kpp/object.hpp"
 
@@ -30,6 +31,8 @@ struct conversion
     std::vector<std::function<void()>> after;
     /** always run, even when the function throws */
     std::vector<std::function<void()>> cleanup;
+    /** whoever receives the C++ objects makes the copies */
+    bool copied_by_callee = false;
 
     conversion() = default;
     conversion(conversion const &) = delete;
@@ -75,6 +78,16 @@ object_ref call_c(interpreter &in,
                   std::vector<void *> prefix,
                   args_t const &args);
 
+/** Where the function is, in the library or in the program. If it only exists in the header it's
+ *  compiled: then returns null, and fn.glue is used */
+void *resolve(cpp_function &fn, std::shared_ptr<library> const &lib, bool as_base = false);
+
+/** runs C code without the lock; its exceptions become errors of the language */
+void run_native(interpreter &in, std::function<void()> const &fn);
+
+/** the type of the value when nobody says which one it should be */
+ctype_ref natural_type(object_ref const &v);
+
 /** an object that calls a C function; its address is only resolved when needed */
 object_ref make_c_function(cpp_function fn, std::shared_ptr<library> lib);
 
@@ -90,7 +103,33 @@ obj::type_object *type_for(ctype_ref const &type);
 void bind_class(obj::type_object *type, ctype_ref const &layout, std::shared_ptr<library> lib);
 /** if `self` is a struct that inherits from a C++ class, makes its virtual methods visible to C++ */
 void install_vtable(interpreter &in, obj::struct_object &self);
+/** what has to be called when an object of this class dies, or null */
+void (*find_destructor(ctype_ref const &type, std::shared_ptr<library> const &lib))(void *);
 /** the address of the `base` subobject */
 void *upcast(obj::struct_object const &self, ctype const &base);
+
+/** ---- what only the compiler understands (dynamic.cpp) ---- */
+
+/** Calls `expr`, where $S is the object of type `self_type`, and $0, $1... the arguments.
+ *  `self` is kept alive by results that point to it */
+object_ref call_dynamic(interpreter &in,
+                        cpp_unit &unit,
+                        std::string const &expr,
+                        std::string const &self_type,
+                        void *self_address,
+                        object_ref const &self,
+                        args_t const &args);
+/** a function or class template; `name["int"]` chooses the types */
+object_ref make_template(std::shared_ptr<cpp_unit> unit, std::string name, bool is_class);
+void bind_dynamic(obj::type_object *type, ctype_ref const &layout);
+/** "$0, $1" */
+std::string argument_list(std::size_t count);
+
+/** null, or false, if there isn't a field with this name */
+object_ref dynamic_field(obj::struct_object &self, std::string const &name);
+bool set_dynamic_field(obj::struct_object &self, std::string const &name, object_ref const &value);
+
+/** calls `step` with each element, until it returns false. Returns false if `o` isn't from C++ */
+bool iterate(interpreter &in, object_ref const &o, std::function<bool(object_ref)> const &step);
 
 } // namespace kpp::ffi

@@ -417,48 +417,4 @@ std::string mangle_vtable(name_path const &path)
     return m.out;
 }
 
-std::optional<std::size_t> base_offset(ctype const &derived, ctype const &base)
-{
-    if (&derived == &base)
-        return 0;
-    if (!derived.cls)
-    {
-        /** structs of the language: the parent is an anonymous field in the beginning */
-        if (!derived.fields.empty() && derived.fields[0].name.empty() &&
-            derived.fields[0].type->is_struct() && !derived.is_union)
-            return base_offset(*derived.fields[0].type, base);
-        return {};
-    }
-    for (auto const &b : derived.cls->bases)
-        if (auto off = base_offset(*b.type, base))
-            return b.offset + *off;
-    return {};
-}
-
-static bool same_params(signature const &a, signature const &b)
-{
-    if (a.params.size() != b.params.size() || a.variadic != b.variadic)
-        return false;
-    for (std::size_t i = 0; i < a.params.size(); ++i)
-        if (!same_type(*a.params[i], *b.params[i]))
-            return false;
-    return true;
-}
-
-cpp_function const *find_overridden(cpp_class const &cls, cpp_function const &m)
-{
-    if (cls.primary < 0)
-        return nullptr;
-    auto const &base = *cls.bases[static_cast<std::size_t>(cls.primary)].type->cls;
-    for (auto const &b : base.methods)
-    {
-        if (!b.is_virtual || b.type != m.type)
-            continue;
-        if (m.type == cpp_function::kind::destructor ||
-            (b.name == m.name && b.is_const == m.is_const && same_params(*b.sig, *m.sig)))
-            return &b;
-    }
-    return find_overridden(base, m);
-}
-
 } // namespace kpp::ffi

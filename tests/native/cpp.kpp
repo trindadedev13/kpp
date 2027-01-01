@@ -89,3 +89,22 @@ assert_eq(geo::call(work(x) { x * 5 }, 2), 10)
 let message = null
 try { geo::fails(7) } catch (e) { message = string(e) }
 assert(message.contains("code 7"), message)
+
+// virtual inheritance
+let g = geo::gem()
+assert_eq(g.tag, 30)
+assert_eq(g.weight(), 60)
+assert_eq(g.color(), 31)
+assert_eq(geo::weigh(g), 60)
+assert_eq(geo::weigh_solid(g), 66)
+struct ruby_gem : geo::gem
+  work weight(self)
+    super.weight() + 1
+  end
+  work density(self)
+    self.sides
+  end
+end
+let ruby = ruby_gem()
+assert_eq(geo::weigh(ruby), 61)
+assert_eq(geo::weigh_solid(ruby), 64)

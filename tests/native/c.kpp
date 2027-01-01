@@ -197,3 +197,5 @@ let num = number()
 num.f = 1.0
 assert_eq(num.i, 0x3f800000)
 assert_eq(cast("uchar", 300), 44)
+
+assert_eq(c::clib_square(7), 49)
