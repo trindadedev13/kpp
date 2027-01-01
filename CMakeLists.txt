@@ -1,85 +1,80 @@
-
 cmake_minimum_required(VERSION 3.22)
-project(kpp CXX)
+project(kpp VERSION 0.2.0 LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(KPP_STATIC "Build static library" ON)
 option(KPP_SHARED "Build shared library" ON)
+option(KPP_TESTS "Build the tests" ON)
 
-if(NOT KPP_STATIC AND NOT KPP_SHARED)
-    message(FATAL_ERROR "At least one library type must be enabled")
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
 endif()
 
+include(GNUInstallDirs)
+find_package(Threads REQUIRED)
+
 set(KPP_SOURCES
-    src/function.cpp
+    src/ast.cpp
+    src/builtins/collections.cpp
+    src/builtins/globals.cpp
+    src/builtins/numbers.cpp
+    src/builtins/objects.cpp
+    src/builtins/strings.cpp
+    src/compiler.cpp
+    src/directives.cpp
     src/interpreter.cpp
     src/lexer.cpp
-    src/o_struct.cpp
+    src/no_ffi.cpp
     src/object.cpp
     src/parser.cpp
     src/token.cpp
+    src/vm.cpp
 )
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(FFI REQUIRED IMPORTED_TARGET libffi)
+# compiled once, used by the libraries and by the executable. Nothing else is needed: the only
+# dependencies are the standard library, threads and dlopen
+add_library(kpp_objects OBJECT ${KPP_SOURCES})
+target_include_directories(kpp_objects PUBLIC include)
+target_link_libraries(kpp_objects PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_options(kpp_objects PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 
 # static lib
 if(KPP_STATIC)
-    add_library(kpp_static STATIC ${KPP_SOURCES})
-
+    add_library(kpp_static STATIC $<TARGET_OBJECTS:kpp_objects>)
     target_include_directories(kpp_static PUBLIC include)
-
-    target_compile_definitions(kpp_static PUBLIC KPP_STATIC)
-
-    target_link_libraries(kpp_static PRIVATE PkgConfig::FFI)
-
-    set_target_properties(kpp_static PROPERTIES
-        OUTPUT_NAME kpp)
-
-    install(TARGETS kpp_static
-        ARCHIVE DESTINATION lib)
+    target_link_libraries(kpp_static PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+    set_target_properties(kpp_static PROPERTIES OUTPUT_NAME kpp)
+    install(TARGETS kpp_static ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 
 # shared lib
 if(KPP_SHARED)
-    add_library(kpp_shared SHARED ${KPP_SOURCES})
-
+    add_library(kpp_shared SHARED $<TARGET_OBJECTS:kpp_objects>)
     target_include_directories(kpp_shared PUBLIC include)
-
-    target_compile_definitions(kpp_shared PRIVATE KPP_BUILD)
-
-    target_link_libraries(kpp_shared PRIVATE PkgConfig::FFI)
-
-    set_target_properties(kpp_shared PROPERTIES
-        OUTPUT_NAME kpp)
-
+    target_link_libraries(kpp_shared PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+    set_target_properties(kpp_shared PROPERTIES OUTPUT_NAME kpp)
     install(TARGETS kpp_shared
-        LIBRARY DESTINATION lib
-        RUNTIME DESTINATION bin)
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 # executable
-if(NOT KPP_STATIC AND NOT KPP_SHARED)
-    add_executable(kpp
-        src/main.cpp
-        ${KPP_SOURCES})
+add_executable(kpp
+    src/main.cpp
+    $<TARGET_OBJECTS:kpp_objects>)
+target_include_directories(kpp PRIVATE include)
+target_link_libraries(kpp PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 
-    target_include_directories(kpp PRIVATE include)
-    target_link_libraries(kpp PRIVATE PkgConfig::FFI)
+install(TARGETS kpp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY c DESTINATION ${CMAKE_INSTALL_DATADIR}/kpp)
 
-else()
-    add_executable(kpp src/main.cpp)
-
-    if(KPP_STATIC)
-        target_link_libraries(kpp PRIVATE kpp_static)
-    else()
-        target_link_libraries(kpp PRIVATE kpp_shared)
-    endif()
+if(KPP_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()
-
-install(TARGETS kpp
-    RUNTIME DESTINATION bin)

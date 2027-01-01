@@ -1,99 +1,118 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
 #include "kpp/token.hpp"
 
-#include <ostream>
-#include <string>
+#include <algorithm>
 
 namespace kpp
 {
 
-std::string kind_to_string(const token::kind &kind)
+using k = token::kind;
+
+std::array<operator_token, 43> const operator_tokens{{
+    {"...", k::ellipsis, "ellipsis"},
+    {"==", k::equals_equals, "equals_equals"},
+    {"!=", k::bang_equals, "bang_equals"},
+    {"<=", k::less_equal, "less_equal"},
+    {">=", k::greater_equal, "greater_equal"},
+    {"<<", k::shift_left, "shift_left"},
+    {">>", k::shift_right, "shift_right"},
+    {"->", k::arrow, "arrow"},
+    {"&&", k::and_and, "and_and"},
+    {"||", k::or_or, "or_or"},
+    {"+=", k::plus_equals, "plus_equals"},
+    {"-=", k::minus_equals, "minus_equals"},
+    {"*=", k::star_equals, "star_equals"},
+    {"/=", k::slash_equals, "slash_equals"},
+    {"%=", k::percent_equals, "percent_equals"},
+    {"&=", k::and_equals, "and_equals"},
+    {"|=", k::or_equals, "or_equals"},
+    {"^=", k::xor_equals, "xor_equals"},
+    {"..", k::dot_dot, "dot_dot"},
+    {"(", k::open_paren, "open_paren"},
+    {")", k::close_paren, "close_paren"},
+    {"{", k::open_brace, "open_brace"},
+    {"}", k::close_brace, "close_brace"},
+    {"[", k::open_bracket, "open_bracket"},
+    {"]", k::close_bracket, "close_bracket"},
+    {",", k::comma, "comma"},
+    {":", k::colon, "colon"},
+    {".", k::dot, "dot"},
+    {"?", k::question, "question"},
+    {"=", k::equals, "equals"},
+    {"+", k::plus, "plus"},
+    {"-", k::minus, "minus"},
+    {"*", k::star, "star"},
+    {"/", k::slash, "slash"},
+    {"%", k::percent, "percent"},
+    {"\\", k::back_slash, "back_slash"},
+    {"<", k::less_than, "less_than"},
+    {">", k::greater_than, "greater_than"},
+    {"!", k::bang, "bang"},
+    {"&", k::ampersand, "ampersand"},
+    {"|", k::pipe, "pipe"},
+    {"^", k::caret, "caret"},
+    {"~", k::tilde, "tilde"},
+}};
+
+template <std::size_t N>
+static bool contains(std::array<std::string_view, N> const &words, std::string_view word)
+{
+    return std::find(words.begin(), words.end(), word) != words.end();
+}
+
+bool token::is_keyword_word(std::string_view word)
+{
+    static constexpr std::array<std::string_view, 21> words{
+        "work", "end",  "let",   "return", "do",  "struct", "namespace", "null",  "while", "if",
+        "else", "elsif", "for",  "in",    "break",  "try", "catch",  "throw",     "super", "continue", "union"};
+    return contains(words, word);
+}
+
+bool token::is_directive_word(std::string_view word)
+{
+    static constexpr std::array<std::string_view, 6> words{
+        "@import", "@extern", "@cdef", "@cinclude", "@cppdef", "@objc"};
+    return contains(words, word);
+}
+
+std::string kind_to_string(token::kind kind)
 {
     switch (kind)
     {
-    case token::kind::eof:
+    case k::eof:
         return "eof";
-    case token::kind::keyword:
+    case k::keyword:
         return "keyword";
-    case token::kind::identifier:
+    case k::identifier:
         return "identifier";
-    case token::kind::directive:
+    case k::directive:
         return "directive";
-    case token::kind::equals:
-        return "equals";
-    case token::kind::open_paren:
-        return "open_paren";
-    case token::kind::close_paren:
-        return "close_paren";
-    case token::kind::star:
-        return "star";
-    case token::kind::arrow:
-        return "arrow";
-    case token::kind::colon:
-        return "colon";
-    case token::kind::comma:
-        return "comma";
-    case token::kind::open_brace:
-        return "open_brace";
-    case token::kind::close_brace:
-        return "close_brace";
-    case token::kind::dot:
-        return "dot";
-    case token::kind::plus:
-        return "plus";
-    case token::kind::minus:
-        return "minus";
-    case token::kind::slash:
-        return "slash";
-    case token::kind::back_slash:
-        return "back_slash";
-    case token::kind::less_than:
-        return "less_than";
-    case token::kind::greater_than:
-        return "greater_than";
-    case token::kind::string_lit:
+    case k::string_lit:
         return "string";
-    case token::kind::number_lit:
+    case k::number_lit:
         return "number";
-    case token::kind::bool_lit:
+    case k::bool_lit:
         return "bool";
-    };
+    default:
+        break;
+    }
+    for (auto const &op : operator_tokens)
+        if (op.kind == kind)
+            return std::string{op.name};
     return "???";
 }
 
-std::ostream &operator<<(std::ostream &os, const token::kind &kind)
+std::ostream &operator<<(std::ostream &os, token::kind kind)
 {
-    os << kind_to_string(kind);
-    return os;
+    return os << kind_to_string(kind);
 }
 
-std::ostream &operator<<(std::ostream &os, const token &obj)
+std::ostream &operator<<(std::ostream &os, token const &tk)
 {
-    os << "Token {" << std::endl;
-    os << "  kind: " << obj.get_kind() << std::endl;
-    os << "  value: " << obj.get_value() << std::endl;
-    os << "  line: " << obj.get_line() << std::endl;
-    os << "  column: " << obj.get_column() << std::endl;
-    os << "}" << std::endl;
-    return os;
+    return os << std::format("{}", tk);
 }
 
 } // namespace kpp

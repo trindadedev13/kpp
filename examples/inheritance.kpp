@@ -1,0 +1,47 @@
+// a struct can inherit from another one
+
+struct shape
+  let name = "shape"
+
+  work initialize(self, name)
+    self.name = name
+  end
+
+  work area(self)
+    0
+  end
+
+  work describe(self)
+    "{} with area {}".format(self.name, self.area())
+  end
+end
+
+struct rect : shape
+  let w = 0
+  let h = 0
+
+  work initialize(self, w, h)
+    super("rect") // the initialize of shape
+    self.w = w
+    self.h = h
+  end
+
+  work area(self)
+    self.w * self.h
+  end
+end
+
+struct square : rect
+  work initialize(self, side)
+    super(side, side)
+    self.name = "square"
+  end
+
+  work describe(self)
+    super.describe() + "!"
+  end
+end
+
+for s in [shape::new("nothing"), rect::new(2, 3), square::new(4)]
+  println(s.describe(), s.is_a(rect))
+end

@@ -1,0 +1,141 @@
+// numbers
+assert_eq(1 + 2 * 3, 7)
+assert_eq((1 + 2) * 3, 9)
+assert_eq(7 / 2, 3)
+assert_eq(7.0 / 2, 3.5)
+assert_eq(-7 % 3, -1)
+assert_eq(0xff, 255)
+assert_eq(0b101, 5)
+assert_eq(1_000, 1000)
+assert_eq(5L.get_type(), long)
+assert_eq(2147483647 + 1, 2147483648)
+assert_eq((2147483647 + 1).get_type(), long)
+assert_eq(1 << 4 | 1, 17)
+assert_eq(~0, -1)
+assert_eq(6 & 3, 2)
+assert_eq(6 ^ 3, 5)
+assert_eq(1.0, 1)
+assert_eq(1.5e3, 1500)
+assert_eq(string(1.0), "1.0")
+assert_eq(int("42") + int(3.9), 45)
+assert_eq("ff".to_int(16), 255)
+assert_eq(math::pow(2, 10), 1024)
+assert_eq(math::max(1, 5, 3), 5)
+assert(math::nan != math::nan)
+assert(!(math::nan <= 1))
+
+// strings
+let s = "Olá"
+assert_eq(s + " " + 1, "Olá 1")
+assert_eq(1 + "a", "1a")
+assert_eq("ab" * 3, "ababab")
+assert_eq("a,b,c".split(","), ["a", "b", "c"])
+assert_eq("{} + {:.2f} = {1}".format(1, 2.5), "1 + 2.50 = 2.5")
+assert_eq("abc"[1], "b")
+assert_eq("abc"[-1], "c")
+assert_eq("\x41\u{e9}", "Aé")
+assert_eq(s.chars(), ["O", "l", "á"])
+assert_eq("abcdef".slice(1, -1), "bcde")
+assert("a" < "b")
+assert(s.contains("lá"))
+
+// variables and scopes
+let x = 1
+{
+  // a lonely block is a value
+}
+if (true) { let x = 2 }
+assert_eq(x, 1)
+if (true) { x = 2 }
+assert_eq(x, 2)
+x += 5
+x *= 2
+assert_eq(x, 14)
+
+// if is an expression
+let volume = if (x > 10) { 10 } else if (x > 5) { 5 } else { 1 }
+assert_eq(volume, 10)
+let other = if (x < 10)
+  1
+else
+  2
+end
+assert_eq(other, 2)
+
+// loops
+let total = 0
+for (i in 0..5)
+  if (i == 3) { continue }
+  total += i
+end
+assert_eq(total, 7)
+let n = 0
+while (true) {
+  n += 1
+  if n == 10 { break }
+}
+assert_eq(n, 10)
+let text = ""
+for (k, v in ["a": 1, "b": 2]) { text += k + v }
+assert_eq(text, "a1b2")
+for (i, v in ["x", "y"]) { text += "" + i + v }
+assert_eq(text, "a1b20x1y")
+for (c in "çã") { text = c }
+assert_eq(text, "ã")
+
+// functions
+work add(a, b = 10)
+  return a + b
+end
+assert_eq(add(1), 11)
+assert_eq(add(1, 2), 3)
+work rest(first, ...others) { others.size() }
+assert_eq(rest(1, 2, 3), 2)
+work fib(n) {
+  if (n < 2) { return n }
+  fib(n - 1) + fib(n - 2)
+}
+assert_eq(fib(15), 610)
+work early(list) {
+  for (v in list) {
+    if (v > 2) { return v }
+  }
+  return null
+}
+assert_eq(early([1, 2, 3, 4]), 3)
+
+// closures
+work counter() {
+  let count = 0
+  return work() { count += 1 }
+}
+let c1 = counter()
+let c2 = counter()
+c1()
+c1()
+assert_eq(c1(), 3)
+assert_eq(c2(), 1)
+
+// logic doesn't evaluate the other side
+work fail() { throw "should not run" }
+assert(!(false && fail()))
+assert(true || fail())
+assert_eq(null || "default", "default")
+
+// references
+let r = &x
+r.set(99)
+assert_eq(x, 99)
+assert_eq(r.get(), 99)
+
+// `<` is only a template when it can't be a comparison
+{
+  let a = 1
+  let b = 2
+  let c = 3
+  assert(a < b && c > b)
+  assert_eq([a < b, c > b], [true, true])
+  assert((a < b) == (c > b))
+  let smaller = a < b
+  assert(smaller)
+}

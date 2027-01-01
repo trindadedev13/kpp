@@ -1,0 +1,113 @@
+struct animal
+  let name = "?"
+  let tags = []
+  let KINGDOM = "animalia"
+
+  work initialize(self, name)
+    self.name = name
+  end
+  work speak(self) { "..." }
+  work describe(self) { self.name + " says " + self.speak() }
+  work make(name) { animal::new(name) }
+end
+
+struct dog : animal
+  let tricks = 0
+  work initialize(self, name, tricks)
+    super(name)
+    self.tricks = tricks
+  end
+  work speak(self) { "woof" }
+  work describe(self) { super.describe() + "!" }
+end
+
+struct puppy : dog
+  work initialize(self, name) { super(name, 0) }
+  work speak(self) { super.speak() + " (small)" }
+  work later(self) { work() { super.speak() } }
+end
+
+let d = dog::new("Rex", 3)
+assert_eq(d.describe(), "Rex says woof!")
+assert_eq(d.tricks, 3)
+let p = puppy::new("Bit")
+assert_eq(p.describe(), "Bit says woof (small)!")
+assert_eq(p.later()(), "woof")
+assert(p.is_a(animal))
+assert(!animal::new("x").is_a(dog))
+assert_eq(puppy.get_base(), dog)
+assert_eq(p.get_type(), puppy)
+assert_eq(p.get_type().get_name(), "puppy")
+assert_eq(puppy::KINGDOM, "animalia")
+animal::KINGDOM = "changed"
+assert_eq(dog::KINGDOM, "changed")
+
+// each instance has its own default values
+d.tags.push("good")
+assert_eq(p.tags, [])
+
+// the instance can be passed explicitly
+assert_eq(animal::speak(d), "...")
+assert_eq(animal::make("static").name, "static")
+
+// calling the type is the same as new
+assert_eq(dog("A", 1).name, "A")
+
+// operators
+struct vec
+  let x = 0
+  let y = 0
+  work initialize(self, x, y) { self.x = x  self.y = y }
+  work plus(self, o) { vec(self.x + o.x, self.y + o.y) }
+  work negate(self) { vec(-self.x, -self.y) }
+  work equals(self, o) { self.x == o.x && self.y == o.y }
+  work less_than(self, o) { self.x < o.x }
+  work to_str(self) { "<" + self.x + " " + self.y + ">" }
+  work call(self, k) { self.x * k }
+  work at(self, i) { if (i == 0) { self.x } else { self.y } }
+  work set_at(self, i, v) { if (i == 0) { self.x = v } else { self.y = v } }
+end
+let v = vec(1, 2) + vec(3, 4)
+assert_eq(v, vec(4, 6))
+assert(v != vec(0, 0))
+assert(vec(1, 0) < vec(2, 0))
+assert(vec(2, 0) >= vec(2, 0))
+assert_eq(string(-v), "<-4 -6>")
+assert_eq(string([v]), "[<4 6>]")
+assert_eq(v(10), 40)
+v[1] = 9
+v[0] += 1
+assert_eq(string(v), "<5 9>")
+
+// to_str can use the original
+struct named
+  let a = 1
+  work to_str(self) { "named: " + super.to_str() }
+end
+assert_eq(string(named()), "named: named { a = 1 }")
+
+// a property with a function can be called
+struct button
+  let click = null
+end
+let b = button()
+b.click = work(n) { n + 1 }
+assert_eq(b.click(1), 2)
+
+// inheriting from built-in types
+struct stack : array
+  work peek(self) { self.last() }
+end
+let st = stack()
+st.push(1)
+st.push(2)
+assert_eq(st.peek(), 2)
+assert_eq(st.size(), 2)
+assert(st.is_a(array))
+
+// reflection
+assert(d.has_property("tricks"))
+assert(d.has_method("speak"))
+assert_eq(d.get_property("name"), "Rex")
+assert_eq(d.list_properties(), ["name", "tags", "tricks"])
+assert(d.get_methods().size() > 5)

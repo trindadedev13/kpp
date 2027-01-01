@@ -1,155 +1,58 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * Copyright (C) 2026 Aquiles Trindade
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <ios>
+#include <cstdio>
+#include <iostream>
 #include <iterator>
-#include <print>
-#include <string>
-#include <vector>
 
-#include "kpp/ast.hpp"
-#include "kpp/error.hpp"
 #include "kpp/interpreter.hpp"
-#include "kpp/lexer.hpp"
-#include "kpp/parser.hpp"
 
-#define PRAGMA(x) _Pragma(#x)
-#define _BuiltinAPI                                                                                \
-    PRAGMA(GCC warning "Built-ins is a temporary fix cause import aren't implemented, so they "    \
-                       "MUST be removed soon.")
+using namespace kpp;
 
-static bool g_dump = false;
+static char const usage[] = "usage: kpp [-I folder]... <file.kpp> [args...]\n"
+                            "       kpp [-I folder]... -e <code> [args...]\n";
 
-_BuiltinAPI static const char g_builtins[] = {
-#embed "../builtin/pointer.kpp"
-    ,
-#embed "../builtin/array.kpp"
-    ,
-    0x00};
-
-_BuiltinAPI static kpp::ast::program parse_builtin_program(void)
+static int run(std::vector<std::string> args)
 {
-    kpp::file_data fd{
-        "__builtin",
-        g_builtins,
-    };
-
-    kpp::lexer l;
-    l.tokenize(&fd);
-
-    kpp::parser p;
-    return p.parse(fd);
-}
-
-static kpp::ast::program parse_user_program(std::filesystem::path &file_dir,
-                                            std::string const &file_content)
-{
-    kpp::file_data fd{file_dir, file_content};
-
-    kpp::lexer l;
-    l.tokenize(&fd);
-
-    kpp::parser p{};
-    return p.parse(fd);
-}
-
-template <typename... Programs>
-static kpp::ast::program merge_programs(kpp::ast::program &first, Programs &...programs)
-{
-    std::vector<kpp::ast::expr_ref<kpp::ast::expr>> res;
-    auto append = [&](kpp::ast::program &prog)
+    interpreter in;
+    while (args.size() >= 2 && args[0] == "-I")
     {
-        res.insert(res.end(),
-                   std::make_move_iterator(prog.body.begin()),
-                   std::make_move_iterator(prog.body.end()));
-    };
-    append(first);
-    (append(programs), ...);
-    return {std::move(res)};
-}
-
-static void compile(std::string const &name)
-{
-    namespace fs = std::filesystem;
-    if (!fs::exists(fs::current_path() / name))
-        panic("provided file {} not exists!", name);
-
-    auto filedir = fs::current_path() / name;
-
-    std::ifstream ifs{filedir, std::ios::in};
-    if (!ifs.is_open())
-        panic("cannot open file {}", filedir.string());
-
-    std::string file_content, line;
-    while (std::getline(ifs, line))
-        file_content.append(line + '\n');
-
-    _BuiltinAPI auto builtin_program = parse_builtin_program();
-
-    auto user_program = parse_user_program(filedir, file_content);
-    auto program = merge_programs(builtin_program, user_program);
-
-    if (g_dump)
-    {
-        // std::println("tokens: ");
-        // for (auto &token : fd.tokens)
-        //     std::println("{}", token);
-
-        std::println("expressions: ");
-        for (auto &expr : program.body)
-            std::println("{}", *expr);
-
-        std::exit(0);
+        in.search_paths.emplace_back(args[1]);
+        args.erase(args.begin(), args.begin() + 2);
     }
+    bool const is_code = !args.empty() && args[0] == "-e";
+    if (args.size() < (is_code ? 2u : 1u))
+        return std::fputs(usage, stderr), 2;
 
-    kpp::interpreter i{};
-    auto ret = i.eval(std::move(program));
-    (void)ret;
+    args_t values;
+    for (std::size_t i = is_code ? 2 : 1; i < args.size(); ++i)
+        values.push_back(obj::string(args[i]));
+    in.set_global("args", obj::array(std::move(values)));
+
+    if (is_code)
+        in.eval(args[1], "<eval>");
+    else if (args[0] == "-")
+        in.eval({std::istreambuf_iterator<char>{std::cin}, {}}, "<stdin>");
+    else
+        in.run_file(args[0]);
+    return 0;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc <= 1)
-        panic("you must provide at least one argument");
-
-    std::vector<std::string> files;
-
-    for (auto i{1}; i < argc; i++)
+    try
     {
-        auto value = std::string{argv[i]};
-        if (value.starts_with('-'))
-        {
-            value.erase(0, 1);
-            if (value == "d" || value == "dump")
-                g_dump = true;
-        }
-        else
-            files.push_back(argv[i]);
+        return run({argv + 1, argv + std::max(argc, 1)});
     }
-    for (auto &file : files)
+    catch (exit_request const &e)
     {
-        if (files.size() > 1)
-            std::println("{}:", file);
-        compile(file);
+        return e.code;
     }
-    return 0;
+    catch (script_error const &e)
+    {
+        std::fflush(stdout);
+        std::fprintf(stderr, "%s\n", e.describe().c_str());
+        return 1;
+    }
 }
