@@ -392,9 +392,12 @@ static ffi::declarations read_code(std::string const &code,
         /** these words only exist in C */
         unit->code = "#define _Bool bool\n#define restrict __restrict\nextern \"C\" {\n" + code +
                      "\n}\n#undef restrict\n";
-    /** the glue is always C++ */
+    /** the glue is always C++, and the default of Apple's compiler is C++98 */
     if (!cpp)
+    {
         std::erase_if(flags, is_standard);
+        flags.push_back("-std=gnu++20");
+    }
     unit->flags = std::move(flags);
     unit->digest = ffi::digest_of(source + macros);
 
