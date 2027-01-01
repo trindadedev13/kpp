@@ -1,7 +1,7 @@
 // the runtime knows the types of the fields of a struct, but not their names
 @cdef("
-  struct Size { double width, height; };
-  struct Box { double x, y, width, height; };
+  struct ShapeSize { double width, height; };
+  struct ShapeBox { double x, y, width, height; };
 ")
 let Shape = @objc("Shape", "objclib")
 let before = Shape.alive()

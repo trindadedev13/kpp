@@ -9,14 +9,14 @@
 #    error "compile with -fobjc-arc"
 #endif
 
-typedef struct Size
+typedef struct ShapeSize
 {
     double width, height;
-} Size;
-typedef struct Box
+} ShapeSize;
+typedef struct ShapeBox
 {
     double x, y, width, height;
-} Box;
+} ShapeBox;
 
 static int g_alive = 0;
 
@@ -26,7 +26,7 @@ static int g_alive = 0;
 @end
 
 @interface Shape : NSObject
-@property(nonatomic) Size size;
+@property(nonatomic) ShapeSize size;
 @property(nonatomic) int tag;
 @property(nonatomic, strong) id friend;
 @property(nonatomic, strong) id<ShapeDelegate> delegate;
@@ -36,7 +36,7 @@ static int g_alive = 0;
 - (instancetype)initWithWidth:(double)w height:(double)h;
 - (double)area;
 - (double)doubled;
-- (Box)box;
+- (ShapeBox)box;
 - (const char *)label;
 - (int)apply:(int (^)(int))block to:(int)v;
 - (id)make:(id (^)(void))block;
@@ -62,7 +62,7 @@ static int g_alive = 0;
     if ((self = [super init]))
     {
         g_alive++;
-        _size = (Size){w, h};
+        _size = (ShapeSize){w, h};
     }
     return self;
 }
@@ -78,9 +78,9 @@ static int g_alive = 0;
 {
     return [self area] * 2;
 }
-- (Box)box
+- (ShapeBox)box
 {
-    return (Box){1, 2, _size.width, _size.height};
+    return (ShapeBox){1, 2, _size.width, _size.height};
 }
 - (const char *)label
 {
