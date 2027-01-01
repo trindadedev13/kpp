@@ -206,6 +206,21 @@ struct method_cache
     obj::function_object *function = nullptr;
 };
 
+} // namespace kpp::bytecode
+
+namespace kpp::jit
+{
+/** what the JIT knows about some code, see src/jit */
+struct unit;
+struct delete_unit
+{
+    void operator()(unit *u) const;
+};
+} // namespace kpp::jit
+
+namespace kpp::bytecode
+{
+
 struct code
 {
     enum class kind
@@ -237,6 +252,19 @@ struct code
 
     mutable std::vector<global_cache> global_caches;
     mutable std::vector<method_cache> method_caches;
+
+    /** ---- machine code ---- */
+
+    mutable std::unique_ptr<jit::unit, jit::delete_unit> unit;
+    /** how many times it ran, and when it's worth compiling */
+    mutable std::uint32_t calls = 0, calls_limit = 100;
+    mutable std::uint32_t loop_count = 0, loop_limit = 200;
+    /** where the function starts, null without machine code */
+    mutable void *native = nullptr;
+    /** the same, for who is also machine code. It works with exactly this number of arguments, and
+     *  the other one includes the instance */
+    mutable void *native_call = nullptr;
+    mutable std::int32_t call_params = -1, method_params = -1;
 
     std::uint16_t registers = 0;
     /** `super` needs the instance and the type. They're in this register and in the next one */

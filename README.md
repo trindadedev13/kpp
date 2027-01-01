@@ -48,10 +48,10 @@ make tests
 make install
 ```
 
-Without C++ and Objective-C it's smaller, and everything else keeps working:
+Without C++, Objective-C and the JIT it's smaller, and everything else keeps working:
 
 ```sh
-cmake -S . -B .build -DKPP_CPP=OFF -DKPP_OBJC=OFF
+cmake -S . -B .build -DKPP_CPP=OFF -DKPP_OBJC=OFF -DKPP_JIT=OFF
 ```
 
 ## Command line
@@ -465,6 +465,14 @@ Each variable of a function is a register, so nothing is searched by name while 
 variables of a file or namespace are. Numbers, booleans and null are stored in the value itself,
 without allocating memory. `kpp bytecode file.kpp` shows the instructions.
 
+What runs many times becomes machine code, in x86-64 and ARM64. The JIT is our own, without
+dependencies. It compiles a function or a loop for the types that it's receiving, such as a sum of
+two ints, and keeps the variables of loops in the registers of the processor. If another type comes
+later, or an int doesn't fit anymore, the virtual machine continues from that exact instruction, so
+a program never does something different. What the JIT doesn't know is done by the virtual machine,
+one instruction at a time. `KPP_JIT=0` turns it off and `KPP_JIT=1` compiles everything in the first
+time, to look for errors.
+
 Functions call each other without using the stack of C, so recursion can go up to 200,000 calls.
 
 | File | |
@@ -472,14 +480,39 @@ Functions call each other without using the stack of C, so recursion can go up t
 | `src/lexer.cpp`, `src/parser.cpp` | source to tree |
 | `src/compiler.cpp` | tree to bytecode |
 | `src/vm.cpp` | runs the bytecode |
+| `src/jit` | bytecode to machine code |
 | `src/interpreter.cpp`, `src/object.cpp` | members, operators, structs, modules |
 | `src/ffi` | C, C++ and Objective-C |
 | `src/cli` | the `kpp` command |
 
+## Speed
+
+Compared with Lua, in milliseconds (less is better). It's the best of 5 runs in the same Linux
+x86-64 computer, including the start of the program:
+
+| | VM only | With JIT | Lua 5.4 | JIT against Lua 5.4 | LuaJIT |
+|---|---|---|---|---|---|
+| loop with sums | 434 | **35** | 332 | 9.5x faster | 43 |
+| mandelbrot | 145 | **14** | 111 | 7.9x faster | 11 |
+| bodies (structs and methods) | 168 | **33** | 73 | 2.2x faster | 8 |
+| quicksort | 239 | **56** | 124 | 2.2x faster | 52 |
+| fib (recursion) | 211 | **54** | 108 | 2x faster | 14 |
+| sieve | 392 | **106** | 162 | 1.5x faster | 25 |
+| closures | 167 | **44** | 61 | 1.4x faster | 4 |
+| creating objects | 380 | **265** | 343 | 1.3x faster | 4 |
+| arrays (`push`, `map`, `filter`) | 841 | **407** | 278 | 1.5x slower | 66 |
+| strings and maps | 414 | **452** | 126 | 3.6x slower | 26 |
+
+With the JIT, Kilate++ is faster than Lua 5.4 in 8 of these 10 programs. Without it, Lua is faster in
+all of them. LuaJIT is still the fastest in 9. Strings and maps are the slowest part: the time is in
+allocations and lookups, where the JIT doesn't help. These are small programs, so the difference can
+be another one in yours.
+
 ## Platforms
 
-C can be called in x86-64 and ARM64, in Linux, Android and Apple systems. No memory is made
-executable at runtime, so callbacks work where that's forbidden. In other processors the language
+C can be called in x86-64 and ARM64, in Linux, Android and Apple systems. Calls and
+callbacks don't create code at runtime, so they work where that's forbidden. Only the JIT does, and
+it turns itself off in these systems: everything runs in the virtual machine. In other processors the language
 works, but without calling C.
 
 Programs made by `kpp build` don't include the C libraries they use.

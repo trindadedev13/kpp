@@ -21,6 +21,7 @@
 #    include <pthread_np.h>
 #endif
 
+#include "jit/jit.hpp"
 #include "kpp/ffi/marshal.hpp"
 #include "kpp/ffi/objc.hpp"
 #include "kpp/lexer.hpp"
@@ -265,6 +266,7 @@ bytecode::code const &interpreter::load(std::string const &source, std::string c
     auto program = std::make_unique<loaded_program>();
     program->tree = parser{}.parse(fd);
     program->code = bytecode::compile(program->tree);
+    jit::prepare(*program->code);
     m_programs.push_back(std::move(program));
     return *m_programs.back()->code;
 }
@@ -1001,6 +1003,9 @@ bool interpreter::equals(object_ref const &a, object_ref const &b)
         };
         return address(a) == address(b);
     }
+    /** their method `equals` is this function */
+    if (is_number(a))
+        return false;
     if (auto m = a->type()->find_method(method))
         return obj::is_true(call_function(m, a, {b}));
     if (a->kind() != b->kind())

@@ -111,9 +111,10 @@ end
 assert_eq(i, 7)
 
 work eval_error(code)
-  let path = "/tmp/kpp_syntax_test.kpp"
-  write_file(path, code)
-  try @import("/tmp/kpp_syntax_test") catch e then return string(e) end
+  // the same test can be running with other options
+  let path = "/tmp/kpp_syntax_test_" + (getenv("KPP_JIT") || "default")
+  write_file(path + ".kpp", code)
+  try @import(path) catch e then return string(e) end
   "no error"
 end
 assert_eq(eval_error("if 1 foo\nend"), "expected a line break after the condition, got 'foo'")
@@ -148,3 +149,21 @@ struct no_parens
 end
 assert_eq(no_parens::a(), 9)
 assert_eq(no_parens::b(), 4)
+
+// an `if` that is the last thing before the `else` of another one
+work nested(a, b)
+  if a
+    if b
+      return 1
+    end
+  elsif b
+    if a == null
+      return 2
+    end
+  else
+    return 3
+  end
+  4
+end
+assert_eq([nested(true, true), nested(true, false), nested(null, true)], [1, 4, 2])
+assert_eq([nested(false, true), nested(false, false)], [4, 3])

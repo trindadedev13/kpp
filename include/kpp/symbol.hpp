@@ -17,6 +17,11 @@
 namespace kpp
 {
 
+namespace jit
+{
+struct layout;
+}
+
 /** An interned string: comparing and hashing it is as cheap as comparing a pointer */
 struct symbol
 {
@@ -109,6 +114,7 @@ struct symbol_map
     }
 
 private:
+    friend struct jit::layout;
     static constexpr std::size_t linear_limit = 12;
 
     struct hasher

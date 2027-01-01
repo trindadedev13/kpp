@@ -31,9 +31,18 @@ if(APPLE AND KPP_OBJC)
     list(APPEND native_tests objc)
 endif()
 
-foreach(name basics collections errors modules scopes structs syntax)
+foreach(name basics collections errors jit modules scopes structs syntax)
     add_test(NAME language/${name}
         COMMAND kpp ${CMAKE_CURRENT_SOURCE_DIR}/language/${name}.kpp)
+    if(KPP_JIT)
+        # everything as machine code, and nothing
+        foreach(option 0 1)
+            add_test(NAME language/${name}/jit=${option}
+                COMMAND kpp ${CMAKE_CURRENT_SOURCE_DIR}/language/${name}.kpp)
+            set_tests_properties(language/${name}/jit=${option} PROPERTIES
+                ENVIRONMENT "KPP_JIT=${option}")
+        endforeach()
+    endif()
 endforeach()
 foreach(name ${native_tests})
     add_test(NAME native/${name}
@@ -42,6 +51,15 @@ foreach(name ${native_tests})
     # the code compiled by the test must be from this build
     set_tests_properties(native/${name} PROPERTIES
         ENVIRONMENT "KPP_CACHE=${CMAKE_CURRENT_BINARY_DIR}/cache")
+    if(KPP_JIT)
+        add_test(NAME native/${name}/jit=1
+            COMMAND kpp -I ${KPP_TEST_LIBS} ${CMAKE_CURRENT_SOURCE_DIR}/native/${name}.kpp
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/native)
+        set_tests_properties(native/${name}/jit=1 PROPERTIES
+            ENVIRONMENT "KPP_CACHE=${CMAKE_CURRENT_BINARY_DIR}/cache;KPP_JIT=1"
+            # after the other one, which has already called the compiler
+            DEPENDS native/${name})
+    endif()
 endforeach()
 
 add_executable(test_embed_c embed.c $<TARGET_OBJECTS:kpp_objects>)

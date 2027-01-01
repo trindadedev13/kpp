@@ -115,6 +115,12 @@ static void register_array()
     };
     def("push", 1, SIZE_MAX, push);
     def("plus", 1, 1, push);
+    auto mark = [&](char const *name, enum function::known known)
+    {
+        static_cast<obj::function_object &>(**type->methods.find(name)).fn.known = known;
+    };
+    mark("size", function::known::array_size);
+    mark("push", function::known::array_push);
     def("pop",
         0,
         0,

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <exception>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -147,6 +148,7 @@ struct interpreter final
 private:
     friend struct lock;
     friend struct unlock;
+    friend struct jit::layout;
 
     /** how a block that was called ended */
     enum class flow
@@ -170,6 +172,8 @@ private:
         object_ref *top = nullptr;
         /** the piece of the stack where they are */
         std::size_t chunk = 0;
+        /** and the end of it */
+        object_ref *limit = nullptr;
         object_ref const *captures = nullptr;
         /** where names are searched: a namespace that is open, or the scope of the function */
         scope *env = nullptr;
@@ -179,6 +183,70 @@ private:
         std::uint16_t result = 0;
         /** it was called by C++ */
         bool entry = false;
+        /** it's `initialize`. Who called receives the new object, which is before the registers */
+        bool constructs = false;
+        /** machine code that continues this function, after what it asked for is done */
+        void *resume = nullptr;
+    };
+
+    /** a vector whose memory is known by the JIT */
+    struct frame_stack
+    {
+        frame_stack() = default;
+        frame_stack(frame_stack &&other) noexcept
+        {
+            *this = std::move(other);
+        }
+        frame_stack &operator=(frame_stack &&other) noexcept
+        {
+            std::swap(first, other.first);
+            std::swap(last, other.last);
+            std::swap(limit, other.limit);
+            return *this;
+        }
+        ~frame_stack();
+
+        frame *first = nullptr;
+        frame *last = nullptr;
+        frame *limit = nullptr;
+
+        void push_back(frame &&f)
+        {
+            if (last == limit)
+                grow();
+            new (last++) frame{std::move(f)};
+        }
+        void pop_back()
+        {
+            (--last)->~frame();
+        }
+        std::size_t size() const
+        {
+            return static_cast<std::size_t>(last - first);
+        }
+        bool empty() const
+        {
+            return first == last;
+        }
+        frame &back()
+        {
+            return last[-1];
+        }
+        frame &operator[](std::size_t i)
+        {
+            return first[i];
+        }
+        auto rbegin() const
+        {
+            return std::reverse_iterator{last};
+        }
+        auto rend() const
+        {
+            return std::reverse_iterator{first};
+        }
+
+    private:
+        void grow();
     };
 
     /** The registers of all the functions that are running. They never move */
@@ -203,9 +271,14 @@ private:
     /** what changes while running; each thread has its own */
     struct state
     {
-        std::vector<frame> frames;
+        frame_stack frames;
         value_stack stack;
         flow control = flow::none;
+        /** the result of machine code called by C++ */
+        object_ref returned;
+        /** the instruction that machine code asked for is done, and if it has opened a frame */
+        bool paused = false;
+        bool entered = false;
     };
 
     state m_state;
@@ -235,10 +308,14 @@ private:
     object_ref call_native(object_ref const &callee, object_ref const &self, args_t const &args);
     /** runs until the last frame returns */
     object_ref run();
+    /** with `single`, only one instruction: machine code asks for it */
+    template <bool single>
     object_ref run_frames(std::size_t depth);
     bool handle_error(std::size_t depth, script_error const &error);
     void close_frame();
     object_ref *free_registers(std::size_t count, std::size_t &chunk);
+    /** opens the frame of `initialize`, if the object is a simple one */
+    bool enter_constructor(obj::type_object *type, object_ref *args, std::size_t count);
     void check_stack() const;
 
     frame *current_frame();

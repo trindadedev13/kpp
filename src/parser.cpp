@@ -572,8 +572,9 @@ parser::parse_statements(std::size_t header, source_pos pos, bool braces, stop_w
     restore nested{m_nesting, 0};
     int const declarations = m_declarations;
     auto const open = m_pos - 1;
-    auto finish = [&](ast::exprs body)
+    auto finish = [&](ast::exprs body, bool stopped)
     {
+        m_stopped = stopped;
         if (record)
             record->blocks.push_back({header, open, m_pos});
         return make_expr<ast::block_expr>(pos, std::move(body), m_declarations != declarations);
@@ -585,7 +586,7 @@ parser::parse_statements(std::size_t header, source_pos pos, bool braces, stop_w
         if (!braces)
             for (auto const *word : stop_at)
                 if (is_keyword(word))
-                    return finish(std::move(body));
+                    return finish(std::move(body), true);
         if (check(tk::eof))
             error(current(),
                   "expected '{}' to close the block opened at line {}",
@@ -601,7 +602,7 @@ parser::parse_statements(std::size_t header, source_pos pos, bool braces, stop_w
               pos.line,
               braces ? "}" : "end",
               current().get_value());
-    auto block = finish(std::move(body));
+    auto block = finish(std::move(body), false);
     advance();
     return block;
 }
@@ -936,11 +937,16 @@ parser::expr_ptr parser::parse_if()
 
     auto cond = parse_condition();
     auto block = parse_body(header, "the condition", {"else", "elsif"});
-    bool const closed = previous().is_block_end();
+    bool const closed = !m_stopped;
 
     /** if x ... elsif y ... else ... end: all of them share the same `end` */
     expr_ptr else_branch;
-    if (is_keyword("elsif"))
+    /** after an `end`, what comes in the next line belongs to the `if` that is outside */
+    bool const finished =
+        closed && previous().is_keyword("end") && current().starts_statement();
+    if (finished)
+        ;
+    else if (is_keyword("elsif"))
         else_branch = parse_if();
     else if (accept_keyword("else"))
     {
